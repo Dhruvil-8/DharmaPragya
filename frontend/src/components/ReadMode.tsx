@@ -32,7 +32,7 @@ interface ReadModeProps {
     translationText: string;
   }) => void;
   onAskAboutVerse?: (verse: VerseData) => void;
-  onOpenGitaStory?: (chapter?: number) => void;
+  onOpenGitaStory?: (chapter?: number, verse?: number) => void;
   targetCoordinate?: {
     sourceName: string;
     chapterNumber: number;
@@ -1455,7 +1455,7 @@ export default function ReadMode({
               {currentSource === 'Bhagavad Gita' && currentSection && onOpenGitaStory && (
                 <button
                   type="button"
-                  onClick={() => onOpenGitaStory(currentSection)}
+                  onClick={() => onOpenGitaStory(currentSection, targetCoordinate?.verseNumber || 1)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 via-saffron-600 to-terracotta-600 hover:from-amber-600 hover:to-saffron-700 text-white text-xs font-bold shadow-xs hover:shadow-md transition-all cursor-pointer group"
                   title="Open this chapter in Gita Darshan (Story Mode)"
                 >

@@ -4,7 +4,6 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import GitaStoryPlayer, { StoryDisplayLanguage } from '../../../components/GitaStoryPlayer';
 import { VerseData } from '../../../types';
-import { GITA_CHAPTERS } from '../../../data/gitaChapters';
 
 function GitaStoryContent() {
   const searchParams = useSearchParams();
@@ -20,13 +19,24 @@ function GitaStoryContent() {
     rawLang === 'sanskrit' || rawLang === 'hindi' ? rawLang : 'english';
 
   const [activeChapter, setActiveChapter] = useState<number>(chapterNum);
+  const [activeVerseNum, setActiveVerseNum] = useState<number>(verseNum);
+  const [activeDisplayLang, setActiveDisplayLang] = useState<StoryDisplayLanguage>(displayLang);
   const [verses, setVerses] = useState<VerseData[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Sync state if URL query params change externally
   useEffect(() => {
     setActiveChapter(chapterNum);
   }, [chapterNum]);
+
+  useEffect(() => {
+    setActiveVerseNum(verseNum);
+  }, [verseNum]);
+
+  useEffect(() => {
+    setActiveDisplayLang(displayLang);
+  }, [displayLang]);
 
   // Fetch chapter verses
   useEffect(() => {
@@ -69,21 +79,45 @@ function GitaStoryContent() {
 
   const handleSelectChapter = (newChapter: number) => {
     setActiveChapter(newChapter);
-    const url = new URL(window.location.href);
-    url.searchParams.set('chapter', String(newChapter));
-    url.searchParams.set('verse', '1');
-    window.history.pushState({}, '', url.toString());
+    setActiveVerseNum(1);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('chapter', String(newChapter));
+      url.searchParams.set('verse', '1');
+      window.history.pushState({}, '', url.toString());
+    }
+  };
+
+  const handleSelectVerse = (newVerse: number) => {
+    setActiveVerseNum(newVerse);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('verse', String(newVerse));
+      window.history.pushState({}, '', url.toString());
+    }
+  };
+
+  const handleLanguageChange = (newLang: StoryDisplayLanguage) => {
+    setActiveDisplayLang(newLang);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('lang', newLang);
+      window.history.pushState({}, '', url.toString());
+    }
   };
 
   return (
     <GitaStoryPlayer
+      key={`gita-story-${activeChapter}`}
       initialChapter={activeChapter}
-      initialVerseNumber={verseNum}
-      initialLanguage={displayLang}
+      initialVerseNumber={activeVerseNum}
+      initialLanguage={activeDisplayLang}
       verses={verses}
       isLoading={isLoading}
       error={error}
       onSelectChapter={handleSelectChapter}
+      onSelectVerse={handleSelectVerse}
+      onLanguageChange={handleLanguageChange}
     />
   );
 }
@@ -92,9 +126,9 @@ export default function GitaStoryPage() {
   return (
     <Suspense 
       fallback={
-        <div className="w-full h-[100dvh] bg-black flex flex-col items-center justify-center text-amber-200 gap-4">
-          <div className="w-10 h-10 border-3 border-amber-500/30 border-t-amber-400 rounded-full animate-spin" />
-          <span className="text-sm font-cinzel tracking-widest uppercase">
+        <div className="w-full h-[100dvh] bg-cream-100 dark:bg-[#060810] flex flex-col items-center justify-center text-saffron-900 dark:text-amber-200 gap-4 transition-colors">
+          <div className="w-10 h-10 border-3 border-amber-500/30 border-t-amber-600 dark:border-t-amber-400 rounded-full animate-spin" />
+          <span className="text-sm font-cinzel tracking-widest uppercase text-saffron-900 dark:text-amber-200 font-bold">
             Entering Gita Darshan...
           </span>
         </div>

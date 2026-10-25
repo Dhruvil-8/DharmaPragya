@@ -53,6 +53,7 @@ function HomePageContent() {
 
   const [isStorySetupOpen, setIsStorySetupOpen] = useState<boolean>(false);
   const [storyInitialChapter, setStoryInitialChapter] = useState<number>(1);
+  const [storyInitialVerse, setStoryInitialVerse] = useState<number>(1);
 
   const [selectedHymnModal, setSelectedHymnModal] = useState<SacredHymn | null>(() => {
     if (hymnId) {
@@ -256,8 +257,9 @@ function HomePageContent() {
                 isActive={true}
                 onOpenShareModal={handleOpenShareModalFromVerse}
                 onAskAboutVerse={handleAskAboutVerse}
-                onOpenGitaStory={(ch) => {
+                onOpenGitaStory={(ch, v) => {
                   if (ch) setStoryInitialChapter(ch);
+                  if (v) setStoryInitialVerse(v);
                   setIsStorySetupOpen(true);
                 }}
                 targetCoordinate={targetCoordinate}
@@ -324,6 +326,7 @@ function HomePageContent() {
         isOpen={isStorySetupOpen}
         onClose={() => setIsStorySetupOpen(false)}
         initialChapter={storyInitialChapter}
+        initialVerse={storyInitialVerse}
       />
     </main>
   );

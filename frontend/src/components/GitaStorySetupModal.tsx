@@ -5,9 +5,6 @@ import { useRouter } from 'next/navigation';
 import { 
   X, 
   BookAudio, 
-  Volume2, 
-  Sparkles, 
-  ChevronRight, 
   Layers,
   ArrowRight,
   Headphones
@@ -21,6 +18,8 @@ interface GitaStorySetupModalProps {
   onClose: () => void;
   initialChapter?: number;
   initialVerse?: number;
+  initialLang?: StoryLanguageMode;
+  onConfirm?: (chapter: number, verse: number, lang: StoryLanguageMode) => void;
 }
 
 export default function GitaStorySetupModal({
@@ -28,16 +27,22 @@ export default function GitaStorySetupModal({
   onClose,
   initialChapter = 1,
   initialVerse = 1,
+  initialLang = 'english',
+  onConfirm,
 }: GitaStorySetupModalProps) {
   const router = useRouter();
-  const [selectedLang, setSelectedLang] = useState<StoryLanguageMode>('english');
+  const [selectedLang, setSelectedLang] = useState<StoryLanguageMode>(initialLang);
   const [selectedChapter, setSelectedChapter] = useState<number>(initialChapter);
   const [selectedVerse, setSelectedVerse] = useState<number>(initialVerse);
 
+  // Sync internal state when modal opens or initial props change
   useEffect(() => {
-    if (initialChapter) setSelectedChapter(initialChapter);
-    if (initialVerse) setSelectedVerse(initialVerse);
-  }, [initialChapter, initialVerse]);
+    if (isOpen) {
+      if (initialChapter) setSelectedChapter(initialChapter);
+      if (initialVerse) setSelectedVerse(initialVerse);
+      if (initialLang) setSelectedLang(initialLang);
+    }
+  }, [isOpen, initialChapter, initialVerse, initialLang]);
 
   // Handle escape key
   useEffect(() => {
@@ -55,7 +60,11 @@ export default function GitaStorySetupModal({
 
   const handleBeginJourney = () => {
     onClose();
-    router.push(`/story/gita?chapter=${selectedChapter}&verse=${selectedVerse}&lang=${selectedLang}`);
+    if (onConfirm) {
+      onConfirm(selectedChapter, selectedVerse, selectedLang);
+    } else {
+      router.push(`/story/gita?chapter=${selectedChapter}&verse=${selectedVerse}&lang=${selectedLang}`);
+    }
   };
 
   return (
@@ -67,17 +76,17 @@ export default function GitaStorySetupModal({
     >
       {/* Backdrop */}
       <div 
-        className="fixed inset-0 bg-black/75 backdrop-blur-md transition-opacity duration-300 animate-fade-in"
+        className="fixed inset-0 bg-stone-900/60 dark:bg-black/80 backdrop-blur-md transition-opacity duration-300 animate-fade-in"
         onClick={onClose}
       />
 
       {/* Modal Container */}
-      <div className="relative w-full max-w-xl max-h-[92dvh] bg-cream-100 dark:bg-[#0c101c] border border-amber-500/30 rounded-3xl shadow-2xl flex flex-col z-10 overflow-hidden animate-scale-up text-stone-900 dark:text-slate-100">
+      <div className="relative w-full max-w-xl max-h-[92dvh] bg-cream-100 dark:bg-[#0c101c] border border-cream-300 dark:border-amber-500/30 rounded-3xl shadow-2xl flex flex-col z-10 overflow-hidden animate-scale-up text-stone-900 dark:text-slate-100 transition-colors duration-300">
         
         {/* Ornate Header */}
         <div className="px-5 sm:px-7 py-4 sm:py-5 bg-gradient-to-r from-saffron-600 via-amber-600 to-terracotta-600 text-white relative flex items-center justify-between shrink-0 shadow-md">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/15 backdrop-blur-xs flex items-center justify-center text-amber-200 border border-white/20 shadow-inner">
+            <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-amber-100 border border-white/30 shadow-inner">
               <BookAudio className="w-5 h-5 text-amber-100" />
             </div>
             <div>
@@ -89,7 +98,7 @@ export default function GitaStorySetupModal({
                   Story Mode
                 </span>
               </div>
-              <p className="text-[11px] sm:text-xs text-amber-100/80 font-medium">
+              <p className="text-[11px] sm:text-xs text-amber-100/90 font-medium">
                 Cinematic audio & sacred visual immersion
               </p>
             </div>
@@ -111,8 +120,8 @@ export default function GitaStorySetupModal({
           {/* Step 1: Language & Subtitle Mode */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-bold uppercase tracking-wider text-saffron-800 dark:text-amber-400 flex items-center gap-2">
-                <Layers className="w-4 h-4" />
+              <label className="text-xs font-bold uppercase tracking-wider text-saffron-900 dark:text-amber-400 flex items-center gap-2 font-cinzel">
+                <Layers className="w-4 h-4 text-saffron-600 dark:text-amber-400" />
                 1. Select Verse Display Mode
               </label>
               <span className="text-[11px] text-stone-500 dark:text-slate-400">
@@ -127,19 +136,19 @@ export default function GitaStorySetupModal({
                 onClick={() => setSelectedLang('sanskrit')}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                   selectedLang === 'sanskrit'
-                    ? 'bg-amber-50 dark:bg-amber-950/50 border-saffron-500 dark:border-amber-400 shadow-xs ring-2 ring-saffron-500/20'
-                    : 'bg-white dark:bg-slate-900/80 border-cream-400/40 dark:border-slate-800 hover:border-saffron-400/60 dark:hover:border-amber-500/40'
+                    ? 'bg-amber-100/80 dark:bg-amber-950/50 border-saffron-600 dark:border-amber-400 shadow-xs ring-2 ring-saffron-500/20'
+                    : 'bg-white dark:bg-slate-900/80 border-cream-300 dark:border-slate-800 hover:border-saffron-400/60 dark:hover:border-amber-500/40'
                 }`}
               >
                 <div>
                   <div className="text-xs font-bold text-stone-900 dark:text-slate-100 font-sanskrit mb-0.5">
                     केवल संस्कृत
                   </div>
-                  <div className="text-[11px] text-stone-500 dark:text-slate-400">
+                  <div className="text-[11px] text-stone-600 dark:text-slate-400 font-medium">
                     Only Sanskrit
                   </div>
                 </div>
-                <div className="mt-2 text-[10px] font-medium text-stone-400 dark:text-slate-400">
+                <div className="mt-2 text-[10px] font-medium text-stone-500 dark:text-slate-400">
                   Pure recitation & sacred chanting focus
                 </div>
               </button>
@@ -150,19 +159,19 @@ export default function GitaStorySetupModal({
                 onClick={() => setSelectedLang('english')}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                   selectedLang === 'english'
-                    ? 'bg-amber-50 dark:bg-amber-950/50 border-saffron-500 dark:border-amber-400 shadow-xs ring-2 ring-saffron-500/20'
-                    : 'bg-white dark:bg-slate-900/80 border-cream-400/40 dark:border-slate-800 hover:border-saffron-400/60 dark:hover:border-amber-500/40'
+                    ? 'bg-amber-100/80 dark:bg-amber-950/50 border-saffron-600 dark:border-amber-400 shadow-xs ring-2 ring-saffron-500/20'
+                    : 'bg-white dark:bg-slate-900/80 border-cream-300 dark:border-slate-800 hover:border-saffron-400/60 dark:hover:border-amber-500/40'
                 }`}
               >
                 <div>
                   <div className="text-xs font-bold text-stone-900 dark:text-slate-100 mb-0.5">
                     Sanskrit + English
                   </div>
-                  <div className="text-[11px] text-stone-500 dark:text-slate-400">
-                    One English Translation
+                  <div className="text-[11px] text-stone-600 dark:text-slate-400 font-medium">
+                    English Translation
                   </div>
                 </div>
-                <div className="mt-2 text-[10px] font-medium text-stone-400 dark:text-slate-400">
+                <div className="mt-2 text-[10px] font-medium text-stone-500 dark:text-slate-400">
                   Clear, poetic English meaning per verse
                 </div>
               </button>
@@ -173,19 +182,19 @@ export default function GitaStorySetupModal({
                 onClick={() => setSelectedLang('hindi')}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                   selectedLang === 'hindi'
-                    ? 'bg-amber-50 dark:bg-amber-950/50 border-saffron-500 dark:border-amber-400 shadow-xs ring-2 ring-saffron-500/20'
-                    : 'bg-white dark:bg-slate-900/80 border-cream-400/40 dark:border-slate-800 hover:border-saffron-400/60 dark:hover:border-amber-500/40'
+                    ? 'bg-amber-100/80 dark:bg-amber-950/50 border-saffron-600 dark:border-amber-400 shadow-xs ring-2 ring-saffron-500/20'
+                    : 'bg-white dark:bg-slate-900/80 border-cream-300 dark:border-slate-800 hover:border-saffron-400/60 dark:hover:border-amber-500/40'
                 }`}
               >
                 <div>
                   <div className="text-xs font-bold text-stone-900 dark:text-slate-100 mb-0.5">
                     संस्कृत + हिन्दी
                   </div>
-                  <div className="text-[11px] text-stone-500 dark:text-slate-400">
+                  <div className="text-[11px] text-stone-600 dark:text-slate-400 font-medium">
                     Hindi Translation
                   </div>
                 </div>
-                <div className="mt-2 text-[10px] font-medium text-stone-400 dark:text-slate-400">
+                <div className="mt-2 text-[10px] font-medium text-stone-500 dark:text-slate-400">
                   सरल भावार्थ एवं सुगम अर्थ
                 </div>
               </button>
@@ -195,11 +204,11 @@ export default function GitaStorySetupModal({
           {/* Step 2: Starting Chapter Selection */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <label htmlFor="chapter-select" className="text-xs font-bold uppercase tracking-wider text-saffron-800 dark:text-amber-400 flex items-center gap-2">
-                <BookAudio className="w-4 h-4" />
+              <label htmlFor="chapter-select" className="text-xs font-bold uppercase tracking-wider text-saffron-900 dark:text-amber-400 flex items-center gap-2 font-cinzel">
+                <BookAudio className="w-4 h-4 text-saffron-600 dark:text-amber-400" />
                 2. Choose Chapter (1 to 18)
               </label>
-              <span className="text-[11px] text-saffron-700 dark:text-amber-300 font-semibold">
+              <span className="text-[11px] text-saffron-800 dark:text-amber-300 font-semibold">
                 {currentChapterInfo.verseCount} Verses
               </span>
             </div>
@@ -212,7 +221,7 @@ export default function GitaStorySetupModal({
                 setSelectedChapter(newCh);
                 setSelectedVerse(1);
               }}
-              className="w-full p-3.5 bg-white dark:bg-slate-900 border border-cream-400/60 dark:border-slate-700 rounded-2xl text-xs sm:text-sm font-medium text-stone-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-saffron-500 dark:focus:ring-amber-400 cursor-pointer"
+              className="w-full p-3.5 bg-white dark:bg-slate-900 border border-cream-400 dark:border-slate-700 rounded-2xl text-xs sm:text-sm font-medium text-stone-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-saffron-500 dark:focus:ring-amber-400 cursor-pointer shadow-xs"
             >
               {GITA_CHAPTERS.map((ch) => (
                 <option key={ch.number} value={ch.number}>
@@ -222,18 +231,18 @@ export default function GitaStorySetupModal({
             </select>
 
             {/* Chapter Theme Highlight Card */}
-            <div className="p-3.5 bg-cream-200/50 dark:bg-slate-900/40 border border-cream-300 dark:border-slate-800/80 rounded-2xl text-xs flex items-center justify-between gap-3">
+            <div className="p-3.5 bg-cream-200/80 dark:bg-slate-900/60 border border-cream-300 dark:border-slate-800 rounded-2xl text-xs flex items-center justify-between gap-3 shadow-2xs">
               <div>
-                <span className="text-[10px] uppercase font-bold text-stone-500 dark:text-slate-400 block">
+                <span className="text-[10px] uppercase font-bold text-stone-600 dark:text-slate-400 block font-cinzel">
                   Chapter Essence
                 </span>
-                <span className="text-stone-700 dark:text-slate-200 font-medium">
+                <span className="text-stone-800 dark:text-slate-200 font-medium">
                   {currentChapterInfo.theme}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0 text-stone-500 dark:text-slate-400">
-                <Headphones className="w-3.5 h-3.5 text-amber-500" />
-                <span className="text-[11px]">Audio Ready</span>
+              <div className="flex items-center gap-1.5 shrink-0 text-stone-600 dark:text-slate-400">
+                <Headphones className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span className="text-[11px] font-semibold">Audio Ready</span>
               </div>
             </div>
           </div>
@@ -241,7 +250,7 @@ export default function GitaStorySetupModal({
           {/* Step 3: Starting Verse */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label htmlFor="start-verse-input" className="text-xs font-bold uppercase tracking-wider text-saffron-800 dark:text-amber-400">
+              <label htmlFor="start-verse-input" className="text-xs font-bold uppercase tracking-wider text-saffron-900 dark:text-amber-400 font-cinzel">
                 3. Starting Verse (Optional)
               </label>
               <span className="text-[11px] text-stone-500 dark:text-slate-400">
@@ -260,18 +269,18 @@ export default function GitaStorySetupModal({
                   setSelectedVerse(Math.max(1, Math.min(val, currentChapterInfo.verseCount)));
                 }
               }}
-              className="w-full p-3 bg-white dark:bg-slate-900 border border-cream-400/60 dark:border-slate-700 rounded-2xl text-xs sm:text-sm text-stone-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-saffron-500"
+              className="w-full p-3 bg-white dark:bg-slate-900 border border-cream-400 dark:border-slate-700 rounded-2xl text-xs sm:text-sm text-stone-900 dark:text-slate-100 focus:outline-hidden focus:ring-2 focus:ring-saffron-500 shadow-xs"
             />
           </div>
 
         </div>
 
         {/* Modal Footer CTA */}
-        <div className="p-4 sm:p-6 bg-cream-200/60 dark:bg-[#080c16] border-t border-cream-300 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="p-4 sm:p-6 bg-cream-200/80 dark:bg-[#080c16] border-t border-cream-300 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-slate-200 hover:bg-cream-300/50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-slate-200 hover:bg-cream-300/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             Cancel
           </button>

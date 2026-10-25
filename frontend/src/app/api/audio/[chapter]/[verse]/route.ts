@@ -12,6 +12,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ chapter:
   // Clean the verse to remove any trailing .mp3 to avoid duplicate extensions
   const cleanVerse = verse.endsWith('.mp3') ? verse.slice(0, -4) : verse;
 
+  // Strict validation: Gita has 18 chapters and up to 78 verses per chapter
+  const chapterNum = parseInt(chapter, 10);
+  const verseNum = parseInt(cleanVerse, 10);
+  if (isNaN(chapterNum) || isNaN(verseNum) || chapterNum < 1 || chapterNum > 18 || verseNum < 1 || verseNum > 100) {
+    return new NextResponse('Invalid audio coordinate', { status: 400 });
+  }
+
   // Forward the Range header from the client to the backend to support HTML5 audio streaming
   const rangeHeader = req.headers.get('range');
   const headers: HeadersInit = {
