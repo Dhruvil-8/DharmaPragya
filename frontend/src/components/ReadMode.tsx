@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { VerseData, SectionData, SourceData, VedaInfo, VedaSection, VedaMantra } from '../types';
 import VerseBlock, { SanskritFontSize } from './VerseBlock';
 import VedicVerseBlock from './VedicVerseBlock';
@@ -171,11 +172,16 @@ export default function ReadMode({
   const [visibleCount, setVisibleCount] = useState<number>(25);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
-  // In-Memory Fast Cache Refs for 0ms Instant Navigation
-  const sectionsCacheRef = useRef<Map<string, SectionData[]>>(new Map());
-  const chapterCacheRef = useRef<Map<string, VerseData[]>>(new Map());
-  const vedaSectionsCacheRef = useRef<Map<string, VedaSection[]>>(new Map());
-  const vedaMantrasCacheRef = useRef<Map<string, VedaMantra[]>>(new Map());
+  // React Query client for cached, deduplicated navigation across chapters & Vedas
+  const queryClient = useQueryClient();
+
+  const fetchJson = useCallback(async <T,>(url: string): Promise<T> => {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Request failed (${res.status})`);
+    }
+    return res.json() as Promise<T>;
+  }, []);
 
   // Direct Universal Search State
   const [searchQuery, setSearchQuery] = useState('');
@@ -298,29 +304,35 @@ export default function ReadMode({
     };
   }, []);
 
-  // Fetch sources and vedas on mount
+  // Fetch sources and vedas on mount (cached via React Query)
   useEffect(() => {
     async function fetchSourcesAndVedas() {
       try {
         setIsLoading(true);
-        const [srcRes, vedaRes] = await Promise.all([
-          fetch(`${apiBaseUrl}/api/read`).catch(() => null),
-          fetch(`${apiBaseUrl}/api/veda/read`).catch(() => null),
+        const [sData, vData] = await Promise.all([
+          queryClient
+            .fetchQuery({
+              queryKey: ['sources', apiBaseUrl],
+              queryFn: () => fetchJson<SourceData[]>(`${apiBaseUrl}/api/read`),
+            })
+            .catch(() => null),
+          queryClient
+            .fetchQuery({
+              queryKey: ['vedas', apiBaseUrl],
+              queryFn: () => fetchJson<VedaInfo[]>(`${apiBaseUrl}/api/veda/read`),
+            })
+            .catch(() => null),
         ]);
 
-        if (srcRes && srcRes.ok) {
-          const sData = await srcRes.json();
-          if (Array.isArray(sData)) {
-            const nonVedaSources = sData.filter(s => !['Rigveda', 'Yajurveda', 'Samaveda', 'Atharva Veda', 'Yajur Veda'].includes(s.name));
-            setSources(nonVedaSources);
-          }
+        if (Array.isArray(sData)) {
+          const nonVedaSources = sData.filter(
+            s => !['Rigveda', 'Yajurveda', 'Samaveda', 'Atharva Veda', 'Yajur Veda'].includes(s.name)
+          );
+          setSources(nonVedaSources);
         }
 
-        if (vedaRes && vedaRes.ok) {
-          const vData = await vedaRes.json();
-          if (Array.isArray(vData)) {
-            setVedas(vData);
-          }
+        if (Array.isArray(vData)) {
+          setVedas(vData);
         }
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : 'Failed to load scriptures.';
@@ -330,7 +342,7 @@ export default function ReadMode({
       }
     }
     fetchSourcesAndVedas();
-  }, [apiBaseUrl]);
+  }, [apiBaseUrl, queryClient, fetchJson]);
 
   // Helper for rock-solid smooth scrolling to target verse/mantra with visual pulse
   const scrollToTargetElement = (selectors: string[]) => {
@@ -365,14 +377,10 @@ export default function ReadMode({
     setCurrentVedaSection(null);
     setVedaMantras([]);
     try {
-      let data = vedaSectionsCacheRef.current.get(veda.id);
-      if (!data) {
-        const res = await fetch(`${apiBaseUrl}/api/veda/read?veda=${veda.id}`);
-        data = await res.json();
-        if (Array.isArray(data)) {
-          vedaSectionsCacheRef.current.set(veda.id, data);
-        }
-      }
+      const data = await queryClient.fetchQuery({
+        queryKey: ['veda-sections', apiBaseUrl, veda.id],
+        queryFn: () => fetchJson<VedaSection[]>(`${apiBaseUrl}/api/veda/read?veda=${veda.id}`),
+      });
       setVedaSections(Array.isArray(data) ? data : []);
       if (targetDivision) {
         await loadVedaChapter(veda.id, targetDivision, targetDivision2, targetMantraNum);
@@ -394,20 +402,15 @@ export default function ReadMode({
     setCurrentMantraIndex(0);
     setVisibleCount(30);
     try {
-      const vKey = `${vedaID}::${division1}${targetDivision2 ? `::${targetDivision2}` : ''}`;
-      let data = vedaMantrasCacheRef.current.get(vKey);
-      if (!data) {
-        const queryParams = new URLSearchParams();
-        queryParams.set('veda', vedaID);
-        queryParams.set('div1', String(division1));
-        if (targetDivision2) queryParams.set('div2', String(targetDivision2));
-        queryParams.set('v', '2');
-        const res = await fetch(`${apiBaseUrl}/api/veda/read?${queryParams.toString()}`);
-        data = await res.json();
-        if (Array.isArray(data)) {
-          vedaMantrasCacheRef.current.set(vKey, data);
-        }
-      }
+      const queryParams = new URLSearchParams();
+      queryParams.set('veda', vedaID);
+      queryParams.set('div1', String(division1));
+      if (targetDivision2) queryParams.set('div2', String(targetDivision2));
+      queryParams.set('v', '2');
+      const data = await queryClient.fetchQuery({
+        queryKey: ['veda-mantras', apiBaseUrl, vedaID, division1, targetDivision2 ?? null],
+        queryFn: () => fetchJson<VedaMantra[]>(`${apiBaseUrl}/api/veda/read?${queryParams.toString()}`),
+      });
       const mantrasArray = Array.isArray(data) ? data : [];
       setVedaMantras(mantrasArray);
       setIsTocDrawerOpen(false);
@@ -460,25 +463,21 @@ export default function ReadMode({
       setCurrentCategory(categoryOverride);
     }
     try {
-      let secData = sectionsCacheRef.current.get(sourceName);
-      if (!secData) {
-        const res = await fetch(`${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}`);
-        secData = await res.json();
-        if (Array.isArray(secData)) {
-          sectionsCacheRef.current.set(sourceName, secData);
-        }
-      }
+      const [secData, chData] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: ['sections', apiBaseUrl, sourceName],
+          queryFn: () =>
+            fetchJson<SectionData[]>(`${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}`),
+        }),
+        queryClient.fetchQuery({
+          queryKey: ['chapter', apiBaseUrl, sourceName, chapterNum],
+          queryFn: () =>
+            fetchJson<VerseData[]>(
+              `${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}&chapter=${chapterNum}&v=2`
+            ),
+        }),
+      ]);
       setSectionList(Array.isArray(secData) ? secData : []);
-
-      const chKey = `${sourceName}::${chapterNum}`;
-      let chData = chapterCacheRef.current.get(chKey);
-      if (!chData) {
-        const chRes = await fetch(`${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}&chapter=${chapterNum}&v=2`);
-        chData = await chRes.json();
-        if (Array.isArray(chData)) {
-          chapterCacheRef.current.set(chKey, chData);
-        }
-      }
       const versesArray = Array.isArray(chData) ? chData : [];
       setChapterData(versesArray);
       setCurrentSection(chapterNum);
@@ -583,14 +582,11 @@ export default function ReadMode({
     const isGitaText = sourceName === 'Bhagavad Gita' || sourceName.toLowerCase().includes('gita');
     setCurrentCategory(isGitaText ? 'Gita' : (sources.find(s => s.name === sourceName)?.type || null));
     try {
-      let data = sectionsCacheRef.current.get(sourceName);
-      if (!data) {
-        const res = await fetch(`${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}`);
-        data = await res.json();
-        if (Array.isArray(data)) {
-          sectionsCacheRef.current.set(sourceName, data);
-        }
-      }
+      const data = await queryClient.fetchQuery({
+        queryKey: ['sections', apiBaseUrl, sourceName],
+        queryFn: () =>
+          fetchJson<SectionData[]>(`${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}`),
+      });
       setSectionList(Array.isArray(data) ? data : []);
       if (Array.isArray(data) && data.length > 0) {
         const chapToLoad = initialChapter || data[0].chapter_number;
@@ -611,15 +607,13 @@ export default function ReadMode({
     setCurrentVerseIndex(0);
     setVisibleCount(30);
     try {
-      const chKey = `${sourceName}::${chapterNumber}`;
-      let data = chapterCacheRef.current.get(chKey);
-      if (!data) {
-        const res = await fetch(`${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}&chapter=${chapterNumber}&v=2`);
-        data = await res.json();
-        if (Array.isArray(data)) {
-          chapterCacheRef.current.set(chKey, data);
-        }
-      }
+      const data = await queryClient.fetchQuery({
+        queryKey: ['chapter', apiBaseUrl, sourceName, chapterNumber],
+        queryFn: () =>
+          fetchJson<VerseData[]>(
+            `${apiBaseUrl}/api/read?source=${encodeURIComponent(sourceName)}&chapter=${chapterNumber}&v=2`
+          ),
+      });
       setChapterData(Array.isArray(data) ? data : []);
       setIsTocDrawerOpen(false);
       if (typeof window !== 'undefined') {

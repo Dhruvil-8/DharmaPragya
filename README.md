@@ -115,12 +115,12 @@ The scriptures, Vedic Samhitas, and lexicons are stored across unified SQLite da
    BACKEND_URL=http://localhost:8080
    FRONTEND_SECRET=your_secret_key_here
    ```
-3. Install dependencies using `pnpm` (recommended) or `npm`:
+3. Install dependencies using `bun` (recommended) or `npm`:
    ```bash
-   pnpm install
+   bun install
    ```
 4. Start the Next.js development server:
    ```bash
-   pnpm run dev
+   bun run dev
    ```
    *Open [http://localhost:3000](http://localhost:3000) in your browser.*

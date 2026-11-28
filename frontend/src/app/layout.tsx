@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Cinzel, Lora, Plus_Jakarta_Sans, Tiro_Devanagari_Sanskrit } from "next/font/google";
 import "./globals.css";
+import Providers from "../components/Providers";
 
 const cinzel = Cinzel({
   variable: "--font-cinzel",
@@ -183,7 +184,7 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-full flex flex-col font-sans bg-cream-100 dark:bg-[#070A0F] text-gray-800 dark:text-slate-100 transition-colors duration-300">
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );
