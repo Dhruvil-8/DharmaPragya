@@ -37,6 +37,10 @@ COPY --from=builder /app/dharmapragya-backend .
 COPY --from=builder /app/backend/data ./backend/data
 COPY --from=builder /app/raw_data ./raw_data
 
+# Run as non-root user
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup && chown -R appuser:appgroup /app
+USER appuser
+
 # Expose default port
 EXPOSE 7860
 

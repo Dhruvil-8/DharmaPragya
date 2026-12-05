@@ -34,6 +34,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
 
   // Network-first with Cache fallback for scripture API reads
   if (url.pathname.startsWith('/api/read')) {

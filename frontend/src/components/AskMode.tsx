@@ -86,10 +86,27 @@ function parseContentWithFollowUps(content: string) {
   return { mainText, followUps };
 }
 
+const SUPPORTED_ASK_LANGUAGES = new Set([
+  'english', 'hindi', 'gujarati', 'marathi', 'tamil', 'telugu', 'bengali', 'kannada',
+]);
+
+function readGlobalLanguage(): string {
+  if (typeof window === 'undefined') return 'english';
+  try {
+    const saved = localStorage.getItem('preferredLanguage')?.toLowerCase();
+    if (saved && SUPPORTED_ASK_LANGUAGES.has(saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'english';
+}
+
 export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: AskModeProps) {
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('All');
-  const [language, setLanguage] = useState('english');
+  const [language, setLanguage] = useState<string>(() => readGlobalLanguage());
   const [messages, setMessages] = useState<ConversationalMessage[]>([]);
   const [sessionQueryCount, setSessionQueryCount] = useState(0);
   const [isAiLoading, setIsAiLoading] = useState(false);
@@ -172,13 +189,25 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
   };
 
   useEffect(() => {
+    const syncGlobalLang = () => setLanguage(readGlobalLanguage());
+    syncGlobalLang();
+    window.addEventListener('storage', syncGlobalLang);
+    window.addEventListener('dharmapragya:langchange', syncGlobalLang);
     return () => {
+      window.removeEventListener('storage', syncGlobalLang);
+      window.removeEventListener('dharmapragya:langchange', syncGlobalLang);
       abortControllerRef.current?.abort();
       if (rafIdRef.current) {
         cancelAnimationFrame(rafIdRef.current);
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (initialPrompt) {
+      setLanguage(readGlobalLanguage());
+    }
+  }, [initialPrompt]);
 
   const executeInquiry = useCallback(async (inquiryText: string, currentSource: string) => {
     if (!inquiryText.trim() || isAiLoading || isLimitReached) return;
@@ -238,7 +267,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
           question: currentQuery,
           query: currentQuery,
           source_filter: currentSource,
-          language: language,
+          language: readGlobalLanguage() || language,
           history: historyPayload,
           stream: true,
         }),
@@ -302,6 +331,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
           }
 
           if (dataStr) {
+            let streamError: string | null = null;
             try {
               const parsed = JSON.parse(dataStr);
 
@@ -328,7 +358,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
                 accumulatedAnswer += parsed.text || '';
                 scheduleFlush();
               } else if (eventType === 'error') {
-                throw new Error(parsed.error || 'AI Synthesis error');
+                streamError = parsed.error || 'AI Synthesis error';
               } else if (eventType === 'done') {
                 if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
                 pendingUpdate = false;
@@ -343,6 +373,9 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
               }
             } catch (err) {
               console.warn('SSE Chunk JSON parse warning:', err, dataStr);
+            }
+            if (streamError) {
+              throw new Error(streamError);
             }
           }
         }
@@ -473,7 +506,15 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
             <select
               value={language}
               onChange={e => {
-                setLanguage(e.target.value);
+                const nextLang = e.target.value;
+                setLanguage(nextLang);
+                if (typeof window !== 'undefined') {
+                  try {
+                    localStorage.setItem('preferredLanguage', nextLang);
+                  } catch {
+                    // Ignore storage errors
+                  }
+                }
                 stopSpeaking();
               }}
               className="bg-transparent text-stone-900 dark:text-slate-100 font-semibold focus:outline-none cursor-pointer text-xs"
@@ -631,7 +672,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
                         <div className="grid grid-cols-1 gap-3 animate-fade-in pt-1">
                           {msg.citations.map((verse, citIdx) => {
                             const primaryTrans = verse.translations && verse.translations.length > 0
-                              ? verse.translations[0]
+                              ? (verse.translations.find(t => t.language?.toLowerCase() === language.toLowerCase()) || verse.translations[0])
                               : null;
 
                             return (

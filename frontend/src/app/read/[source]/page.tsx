@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
 import Header from '../../../components/Header';
 import { BookOpen, ChevronRight, ExternalLink, Sparkles } from 'lucide-react';
 import { SectionData } from '../../../types';
@@ -49,7 +50,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 }
 
 async function getSections(sourceName: string): Promise<SectionData[]> {
-  const backendUrl = process.env.BACKEND_URL || 'http://127.0.0.1:8080';
+  const backendUrl = process.env.BACKEND_URL || 'https://dhruvil8-dharmapragya.hf.space';
   const secret = process.env.FRONTEND_SECRET || '';
 
   try {
@@ -69,6 +70,9 @@ export default async function SourceChaptersPage({ params }: PageProps) {
   const { source } = await params;
   const sourceName = normalizeSourceName(source);
   const sections = await getSections(sourceName);
+  if (!sections || sections.length === 0) {
+    notFound();
+  }
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -87,7 +91,9 @@ export default async function SourceChaptersPage({ params }: PageProps) {
     <main className="flex min-h-screen flex-col items-center px-4 py-6 md:px-8 md:py-10 bg-gradient-to-b from-cream-100 via-cream-200 to-cream-300 text-stone-900 relative overflow-x-hidden selection:bg-saffron-200 selection:text-saffron-700">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026'),
+        }}
       />
 
       <div className="w-full max-w-4xl z-10 flex flex-col flex-grow space-y-6">

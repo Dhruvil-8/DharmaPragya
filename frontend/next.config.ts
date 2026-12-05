@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   },
   headers: async () => [
     {
-      source: "/(.*)",
+      source: "/((?!embed).*)",
       headers: [
         {
           key: "X-Content-Type-Options",
@@ -20,6 +20,23 @@ const nextConfig: NextConfig = {
         {
           key: "X-Frame-Options",
           value: "DENY",
+        },
+        {
+          key: "Content-Security-Policy",
+          value: "frame-ancestors 'none'",
+        },
+      ],
+    },
+    {
+      source: "/embed/(.*)",
+      headers: [
+        {
+          key: "X-Content-Type-Options",
+          value: "nosniff",
+        },
+        {
+          key: "Content-Security-Policy",
+          value: "frame-ancestors *",
         },
       ],
     },

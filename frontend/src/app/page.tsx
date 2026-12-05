@@ -161,7 +161,7 @@ function HomePageContent() {
   const handleAskAboutVerse = (verse: VerseData) => {
     setMode('ask');
     setAskInitialPrompt({
-      query: `Explain ${verse.source_name} Chapter ${verse.chapter_number}, Verse ${verse.verse_number}: "${verse.sanskrit_text}"`,
+      query: `Explain ${verse.source_name} Chapter ${verse.chapter_number}, Verse ${verse.verse_number} ("${verse.sanskrit_text}") in simple language with word-by-word Sanskrit grammar and practical meaning.`,
       sourceFilter: verse.source_name,
       timestamp: Date.now(),
     });

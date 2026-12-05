@@ -23,50 +23,34 @@ type Storage struct {
 	cacheMu      sync.RWMutex
 }
 
+func openSQLiteWithPragmas(dbPath string, cacheSizeKB int, mmapBytes int64) (*sql.DB, error) {
+	dsn := fmt.Sprintf(
+		"%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=mmap_size(%d)&_pragma=cache_size(-%d)&_pragma=temp_store(MEMORY)&_pragma=busy_timeout(5000)",
+		dbPath, mmapBytes, cacheSizeKB,
+	)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(50)
+	db.SetMaxIdleConns(50)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
 func NewSQLiteStorage(scripturesDBPath string, vedasDBPath string, dictDBPath string) (*Storage, error) {
-	db, err := sql.Open("sqlite", scripturesDBPath)
+	db, err := openSQLiteWithPragmas(scripturesDBPath, 131072, 536870912)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open scriptures db: %w", err)
 	}
 
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA synchronous=NORMAL;",
-		"PRAGMA mmap_size=536870912;", // 512MB Memory-Mapped I/O for zero-copy reads
-		"PRAGMA cache_size=-131072;",  // 128MB RAM Page Cache
-		"PRAGMA temp_store=MEMORY;",   // In-memory temporary tables
-		"PRAGMA busy_timeout=5000;",
-	}
-	for _, p := range pragmas {
-		_, _ = db.Exec(p)
-	}
-
-	db.SetMaxOpenConns(50)
-	db.SetMaxIdleConns(50)
-
-	if err := db.Ping(); err != nil {
-		return nil, err
-	}
-
 	var vDB *sql.DB
 	if vedasDBPath != "" {
-		vDB, err = sql.Open("sqlite", vedasDBPath)
+		vDB, err = openSQLiteWithPragmas(vedasDBPath, 65536, 536870912)
 		if err == nil {
-			vPragmas := []string{
-				"PRAGMA journal_mode=WAL;",
-				"PRAGMA synchronous=NORMAL;",
-				"PRAGMA mmap_size=536870912;",
-				"PRAGMA cache_size=-65536;", // 64MB RAM Page Cache
-				"PRAGMA temp_store=MEMORY;",
-				"PRAGMA busy_timeout=5000;",
-			}
-			for _, p := range vPragmas {
-				_, _ = vDB.Exec(p)
-			}
-			vDB.SetMaxOpenConns(50)
-			vDB.SetMaxIdleConns(50)
-			_ = vDB.Ping()
-
 			vIndexes := []string{
 				"CREATE INDEX IF NOT EXISTS idx_mantras_veda_divs ON mantras(veda_id, division_1, division_2, division_3);",
 				"CREATE INDEX IF NOT EXISTS idx_mantras_div1_div2 ON mantras(veda_id, division_1, division_2);",
@@ -83,23 +67,7 @@ func NewSQLiteStorage(scripturesDBPath string, vedasDBPath string, dictDBPath st
 
 	var dDB *sql.DB
 	if dictDBPath != "" {
-		dDB, err = sql.Open("sqlite", dictDBPath)
-		if err == nil {
-			dPragmas := []string{
-				"PRAGMA journal_mode=WAL;",
-				"PRAGMA synchronous=NORMAL;",
-				"PRAGMA mmap_size=268435456;", // 256MB mmap
-				"PRAGMA cache_size=-32768;",   // 32MB Page Cache
-				"PRAGMA temp_store=MEMORY;",
-				"PRAGMA busy_timeout=5000;",
-			}
-			for _, p := range dPragmas {
-				_, _ = dDB.Exec(p)
-			}
-			dDB.SetMaxOpenConns(50)
-			dDB.SetMaxIdleConns(50)
-			_ = dDB.Ping()
-		}
+		dDB, _ = openSQLiteWithPragmas(dictDBPath, 32768, 268435456)
 	}
 
 	indexes := []string{
@@ -637,6 +605,9 @@ func (s *Storage) SearchVerses(query string, sourceFilter string, limit int) ([]
 	if len(tokens) == 0 {
 		return results, nil
 	}
+	if len(tokens) > 10 {
+		tokens = tokens[:10]
+	}
 
 	buildFTSQuery := func(matchOperator string) (string, []interface{}) {
 		matchQuery := strings.Join(tokens, fmt.Sprintf(" %s ", matchOperator))
@@ -854,6 +825,7 @@ func (s *Storage) GetVedaMantras(vedaID string, division1 int, division2 int) ([
 			JOIN vedas v ON m.veda_id = v.id
 			WHERE m.veda_id = ? AND m.division_1 = ?
 			ORDER BY m.krama_number ASC
+			LIMIT 250
 		`, vedaID, division1)
 	}
 
@@ -977,6 +949,9 @@ func (s *Storage) SearchVedas(query string, vedaID string, limit int) ([]models.
 	if len(tokens) == 0 {
 		return []models.VedaMantra{}, nil
 	}
+	if len(tokens) > 10 {
+		tokens = tokens[:10]
+	}
 
 	buildFTSQuery := func(operator string) (string, []interface{}) {
 		matchQuery := strings.Join(tokens, fmt.Sprintf(" %s ", operator))
@@ -996,30 +971,29 @@ func (s *Storage) SearchVedas(query string, vedaID string, limit int) ([]models.
 		return sql, args
 	}
 
-	var rows *sql.Rows
-	var err error
+	var mantraIDs []string
+	collectIDs := func(sqlStr string, queryArgs []interface{}) {
+		rows, err := s.vedasDB.Query(sqlStr, queryArgs...)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var mid string
+			if err := rows.Scan(&mid); err == nil {
+				mantraIDs = append(mantraIDs, mid)
+			}
+		}
+	}
 
 	if len(tokens) <= 2 {
 		andSQL, andArgs := buildFTSQuery("AND")
-		rows, err = s.vedasDB.Query(andSQL, andArgs...)
+		collectIDs(andSQL, andArgs)
 	}
 
-	if rows == nil || err != nil {
+	if len(mantraIDs) == 0 {
 		orSQL, orArgs := buildFTSQuery("OR")
-		rows, err = s.vedasDB.Query(orSQL, orArgs...)
-	}
-
-	if err != nil {
-		return []models.VedaMantra{}, nil
-	}
-	defer rows.Close()
-
-	var mantraIDs []string
-	for rows.Next() {
-		var mid string
-		if err := rows.Scan(&mid); err == nil {
-			mantraIDs = append(mantraIDs, mid)
-		}
+		collectIDs(orSQL, orArgs)
 	}
 
 	if len(mantraIDs) == 0 {
@@ -1213,7 +1187,7 @@ func (s *Storage) GetVedaVerse(sourceName string, chapterNumber, verseNumber int
 		}
 	}
 
-	return VedaMantraToVerse(&mantras[0]), nil
+	return nil, fmt.Errorf("mantra %d not found in %s %d", verseNumber, sourceName, chapterNumber)
 }
 
 func (s *Storage) SearchVedaVerses(query string, vedaID string, limit int) ([]*models.Verse, error) {
@@ -1252,20 +1226,21 @@ func (s *Storage) LookupWord(word string) ([]models.DictionaryEntry, error) {
 	query := `
 		SELECT id, headword, source, definition
 		FROM dictionary_entries
-		WHERE headword = ? OR headword_clean = ? OR headword_clean = ? OR headword LIKE ? OR headword_clean LIKE ?
+		WHERE headword = ? OR headword_clean = ? OR headword_clean = ? OR headword LIKE ? ESCAPE '\' OR headword_clean LIKE ? ESCAPE '\'
 		ORDER BY 
 			CASE 
 				WHEN headword = ? THEN 0 
 				WHEN headword_clean = ? THEN 1 
 				WHEN headword_clean = ? THEN 2
-				WHEN headword LIKE ? THEN 3 
+				WHEN headword LIKE ? ESCAPE '\' THEN 3 
 				ELSE 4 
 			END,
 			CASE WHEN source LIKE 'Apte%' THEN 1 ELSE 2 END
 		LIMIT 6;
 	`
-	prefix := cleanWord + "%"
-	prefixDeva := cleanDeva + "%"
+	likeEscaper := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	prefix := likeEscaper.Replace(cleanWord) + "%"
+	prefixDeva := likeEscaper.Replace(cleanDeva) + "%"
 	rows, err := s.dictDB.Query(query, cleanWord, cleanWord, cleanDeva, prefix, prefixDeva, cleanWord, cleanWord, cleanDeva, prefix)
 	if err != nil {
 		return nil, err

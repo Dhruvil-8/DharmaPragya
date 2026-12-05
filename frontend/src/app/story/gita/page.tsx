@@ -12,8 +12,10 @@ function GitaStoryContent() {
   const rawVerse = searchParams.get('verse');
   const rawLang = searchParams.get('lang');
 
-  const chapterNum = rawChapter ? Math.max(1, Math.min(18, parseInt(rawChapter, 10))) : 1;
-  const verseNum = rawVerse ? Math.max(1, parseInt(rawVerse, 10)) : 1;
+  const parsedChapter = rawChapter ? parseInt(rawChapter, 10) : 1;
+  const parsedVerse = rawVerse ? parseInt(rawVerse, 10) : 1;
+  const chapterNum = Number.isFinite(parsedChapter) ? Math.max(1, Math.min(18, parsedChapter)) : 1;
+  const verseNum = Number.isFinite(parsedVerse) ? Math.max(1, parsedVerse) : 1;
   
   const displayLang: StoryDisplayLanguage = 
     rawLang === 'sanskrit' || rawLang === 'hindi' ? rawLang : 'english';

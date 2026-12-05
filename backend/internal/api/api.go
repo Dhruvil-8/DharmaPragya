@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -81,9 +84,66 @@ func (w *SanitizingWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
+type rateBucket struct {
+	count   int
+	resetAt time.Time
+}
+
+type ipRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*rateBucket
+	limit   int
+	window  time.Duration
+}
+
+func newIPRateLimiter(limit int, window time.Duration) *ipRateLimiter {
+	return &ipRateLimiter{
+		buckets: make(map[string]*rateBucket),
+		limit:   limit,
+		window:  window,
+	}
+}
+
+func (l *ipRateLimiter) allow(ip string) bool {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.buckets) > 1000 {
+		for k, b := range l.buckets {
+			if now.After(b.resetAt) {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	b, ok := l.buckets[ip]
+	if !ok || now.After(b.resetAt) {
+		l.buckets[ip] = &rateBucket{count: 1, resetAt: now.Add(l.window)}
+		return true
+	}
+	if b.count >= l.limit {
+		return false
+	}
+	b.count++
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if first, _, ok := strings.Cut(xff, ","); ok {
+			return strings.TrimSpace(first)
+		}
+		return strings.TrimSpace(xff)
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
 type Handler struct {
 	db          *storage.Storage
 	genaiClient *genai.Client
+	askLimiter  *ipRateLimiter
 }
 
 func NewHandler(db *storage.Storage) *Handler {
@@ -102,7 +162,11 @@ func NewHandler(db *storage.Storage) *Handler {
 			}
 		}
 	}
-	return &Handler{db: db, genaiClient: client}
+	return &Handler{
+		db:          db,
+		genaiClient: client,
+		askLimiter:  newIPRateLimiter(15, time.Minute),
+	}
 }
 
 func (h *Handler) Close() {
@@ -138,7 +202,7 @@ func isOriginAllowed(origin string, allowedOrigins string) bool {
 		if allowed == origin {
 			return true
 		}
-		if strings.HasPrefix(allowed, "*.") && strings.HasSuffix(origin, allowed[1:]) {
+		if strings.HasPrefix(allowed, "*.") && strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, allowed[1:]) {
 			return true
 		}
 		if strings.HasPrefix(allowed, "https://*.") && strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, allowed[len("https://*"):]) {
@@ -150,14 +214,14 @@ func isOriginAllowed(origin string, allowedOrigins string) bool {
 
 func validateToken(r *http.Request) bool {
 	expected := os.Getenv("FRONTEND_SECRET")
-	token := r.Header.Get("X-App-Token")
-	if expected != "" && token != "" {
-		if len(token) == len(expected) && subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
-			return true
-		}
+	if expected == "" {
+		return true
 	}
-	// Graceful backward-compatible fallback: allow reading when FRONTEND_SECRET is not configured or token is empty
-	return token == "dev-secret" || token == "" || expected == ""
+	token := r.Header.Get("X-App-Token")
+	if len(token) != len(expected) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
 }
 
 func (h *Handler) ReadVerses(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +233,10 @@ func (h *Handler) ReadVerses(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if h.askLimiter != nil && !h.askLimiter.allow(clientIP(r)) {
+		http.Error(w, "Rate limit exceeded. Please wait a moment before asking again.", http.StatusTooManyRequests)
+		return
+	}
 
 	source := r.URL.Query().Get("source")
 	chapterStr := r.URL.Query().Get("chapter")
@@ -177,20 +245,32 @@ func (h *Handler) ReadVerses(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	if source == "" {
-		sources, _ := h.db.GetSources()
+		sources, err := h.db.GetSources()
+		if err != nil {
+			http.Error(w, SanitizeError(err).Error(), http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		json.NewEncoder(w).Encode(sources)
 		return
 	}
 
 	if source != "" && chapterStr == "" {
-		sources, _ := h.db.GetSources()
+		sources, err := h.db.GetSources()
+		if err != nil {
+			http.Error(w, SanitizeError(err).Error(), http.StatusInternalServerError)
+			return
+		}
 		var sourceID int
 		for _, s := range sources {
-			if s.Name == source {
+			if strings.EqualFold(s.Name, source) {
 				sourceID = s.ID
 				break
 			}
+		}
+		if sourceID == 0 {
+			http.Error(w, "Source not found", http.StatusNotFound)
+			return
 		}
 		sections, err := h.db.GetSections(sourceID)
 		if err != nil {
@@ -202,8 +282,19 @@ func (h *Handler) ReadVerses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	chapter, _ := strconv.Atoi(chapterStr)
-	verse, _ := strconv.Atoi(verseStr)
+	chapter, err := strconv.Atoi(chapterStr)
+	if err != nil || chapter <= 0 {
+		http.Error(w, "Invalid chapter parameter", http.StatusBadRequest)
+		return
+	}
+	var verse int
+	if verseStr != "" {
+		verse, err = strconv.Atoi(verseStr)
+		if err != nil || verse <= 0 {
+			http.Error(w, "Invalid verse parameter", http.StatusBadRequest)
+			return
+		}
+	}
 
 	// Case 1: Specific Verse requested
 	if verseStr != "" && verse > 0 {
@@ -277,6 +368,7 @@ type RouterResponse struct {
 
 type RouterPayload struct {
 	Reasoning        string           `json:"reasoning"`
+	Intent           string           `json:"intent"`
 	IsOnTopic        bool             `json:"is_on_topic"`
 	SanskritKeywords []string         `json:"sanskrit_keywords"`
 	EnglishKeywords  []string         `json:"english_keywords"`
@@ -296,9 +388,13 @@ func (h *Handler) SearchVerses(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	source := r.URL.Query().Get("source")
 	limitStr := r.URL.Query().Get("limit")
+	const maxSearchLimit = 100
 	limit := 15
 	if limitStr != "" {
 		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			if parsed > maxSearchLimit {
+				parsed = maxSearchLimit
+			}
 			limit = parsed
 		}
 	}
@@ -309,6 +405,9 @@ func (h *Handler) SearchVerses(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(q) == "" {
 		json.NewEncoder(w).Encode([]*models.Verse{})
 		return
+	}
+	if qRunes := []rune(q); len(qRunes) > 200 {
+		q = string(qRunes[:200])
 	}
 
 	results, err := h.db.DirectSearch(q, source, limit)
@@ -367,7 +466,12 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if h.askLimiter != nil && !h.askLimiter.allow(clientIP(r)) {
+		http.Error(w, "Rate limit exceeded. Please wait a moment before asking again.", http.StatusTooManyRequests)
+		return
+	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req AskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, SanitizeError(err).Error(), http.StatusBadRequest)
@@ -375,6 +479,25 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Question == "" && req.Query != "" {
 		req.Question = req.Query
+	}
+	req.Question = strings.TrimSpace(req.Question)
+	if req.Question == "" {
+		http.Error(w, "Question cannot be empty", http.StatusBadRequest)
+		return
+	}
+	if qRunes := []rune(req.Question); len(qRunes) > 2000 {
+		req.Question = string(qRunes[:2000])
+	}
+	if sfRunes := []rune(req.SourceFilter); len(sfRunes) > 100 {
+		req.SourceFilter = string(sfRunes[:100])
+	}
+	if len(req.History) > 10 {
+		req.History = req.History[len(req.History)-10:]
+	}
+	for i := range req.History {
+		if cRunes := []rune(req.History[i].Content); len(cRunes) > 2000 {
+			req.History[i].Content = string(cRunes[:2000])
+		}
 	}
 
 	isStreaming := req.Stream || strings.Contains(r.Header.Get("Accept"), "text/event-stream")
@@ -466,6 +589,10 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 			"reasoning": {
 				Type:        genai.TypeString,
 				Description: "Step-by-step pre-retrieval reasoning: Identify the core philosophical themes, doctrinal concepts, and key Sanskrit terms in the user's question.",
+			},
+			"intent": {
+				Type:        genai.TypeString,
+				Description: "Classify the user's intent as one of: 'verse_breakdown' (asking to explain a specific verse, shloka, or Sanskrit grammar), 'practical_life' (seeking guidance for daily life, stress, anger, duty, relationships), 'quick_definition' (asking what a term or concept means), or 'deep_philosophy' (asking for comparative doctrine, metaphysics, or commentary analysis).",
 			},
 			"is_on_topic": {
 				Type:        genai.TypeBoolean,
@@ -574,7 +701,7 @@ MAPPING SCHEME FOR CHAPTER NUMBERS:
 		return
 	}
 
-	if len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
+	if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
 		if isStreaming {
 			sendSSE("error", map[string]string{"error": "Failed to route: Empty AI candidate response"})
 		} else {
@@ -622,33 +749,86 @@ MAPPING SCHEME FOR CHAPTER NUMBERS:
 		return
 	}
 
-	// 2. Fetch Context using Hybrid Coordinate + FTS5 Search
+	// 2. Fetch Context using Hybrid Coordinate + Weighted FTS5 Search
 	var fetchedVerses []*models.Verse
-	seenVerseIDs := make(map[int]bool)
+	seenVerseKeys := make(map[string]bool)
+	verseKey := func(v *models.Verse) string {
+		return fmt.Sprintf("%s:%d:%d", strings.ToLower(v.SourceName), v.ChapterNumber, v.VerseNumber)
+	}
 
 	qLower := strings.ToLower(req.Question)
+	hasDigits := strings.ContainsAny(qLower, "0123456789")
 	isSpecificVerseInquiry := strings.Contains(qLower, "specifically for") ||
-		strings.Contains(qLower, "chapter") ||
-		strings.Contains(qLower, "verse") ||
-		strings.Contains(qLower, "mantra") ||
-		strings.Contains(qLower, "shloka") ||
-		strings.Contains(qLower, "meaning of")
+		(hasDigits && (strings.Contains(qLower, "chapter") ||
+			strings.Contains(qLower, "verse") ||
+			strings.Contains(qLower, "mantra") ||
+			strings.Contains(qLower, "shloka") ||
+			strings.Contains(qLower, "sutra") ||
+			strings.Contains(qLower, "meaning of") ||
+			regexp.MustCompile(`\b\d+[.:]\d+\b`).MatchString(qLower)))
 
-	// A. First try exact coordinates if predicted
+	sfTrimmed := strings.TrimSpace(req.SourceFilter)
+	sfLower := strings.ToLower(sfTrimmed)
+	isSpecificSourceFilter := sfTrimmed != "" && sfLower != "all" &&
+		!strings.Contains(sfLower, "gita") && !strings.Contains(sfLower, "purana") &&
+		!strings.Contains(sfLower, "upanishad") && !strings.Contains(sfLower, "veda")
+
+	// A0. Deterministic coordinate extraction for explicit "X.Y" / "X:Y" / "chapter X verse Y" queries
+	if hasDigits {
+		var explicitChap, explicitVerse int
+		if m := regexp.MustCompile(`\b(\d{1,3})\s*[.:]\s*(\d{1,3})\b`).FindStringSubmatch(qLower); len(m) == 3 {
+			explicitChap, _ = strconv.Atoi(m[1])
+			explicitVerse, _ = strconv.Atoi(m[2])
+		} else if m := regexp.MustCompile(`chapter\s+(\d{1,3})\D{1,12}(?:verse|shloka|mantra|sutra)\s+(\d{1,3})\b`).FindStringSubmatch(qLower); len(m) == 3 {
+			explicitChap, _ = strconv.Atoi(m[1])
+			explicitVerse, _ = strconv.Atoi(m[2])
+		}
+		if explicitChap > 0 && explicitVerse > 0 {
+			targetSource := sfTrimmed
+			if targetSource == "" || sfLower == "all" {
+				if strings.Contains(qLower, "ashtavakra") {
+					targetSource = "Ashtavakra Gita"
+				} else if strings.Contains(qLower, "avadhuta") {
+					targetSource = "Avadhuta Gita"
+				} else if strings.Contains(qLower, "yoga sutra") {
+					targetSource = "Patanjali Yoga Sutras"
+				} else if strings.Contains(qLower, "gita") || strings.Contains(qLower, "bg ") {
+					targetSource = "Bhagavad Gita"
+				}
+			}
+			if targetSource != "" && !strings.EqualFold(targetSource, "all") {
+				if v, err := h.db.GetVerse(targetSource, explicitChap, explicitVerse); err == nil && v != nil {
+					k := verseKey(v)
+					if !seenVerseKeys[k] {
+						seenVerseKeys[k] = true
+						fetchedVerses = append(fetchedVerses, v)
+					}
+				}
+			}
+		}
+	}
+
+	// A. Try exact coordinates predicted by the Router LLM
 	for _, route := range payload.Verses {
+		if isSpecificSourceFilter && !strings.EqualFold(route.Source, sfTrimmed) {
+			continue
+		}
 		v, err := h.db.GetVerse(route.Source, int(route.Chapter), int(route.Verse))
-		if err == nil && v != nil && !seenVerseIDs[v.ID] {
-			seenVerseIDs[v.ID] = true
-			fetchedVerses = append(fetchedVerses, v)
+		if err == nil && v != nil {
+			k := verseKey(v)
+			if !seenVerseKeys[k] {
+				seenVerseKeys[k] = true
+				fetchedVerses = append(fetchedVerses, v)
+			}
 		}
 	}
 
 	// If a specific verse inquiry already retrieved the exact verse, keep ONLY that target verse!
 	if !(isSpecificVerseInquiry && len(fetchedVerses) > 0) {
-		// B. Supplemental / Fallback FTS5 Search using user question keywords + Sanskrit & English keywords
-		ftsLimit := 5
+		// B. Supplemental / Fallback FTS5 Search with weighted re-ranking
+		ftsTarget := 5
 		if len(fetchedVerses) > 0 {
-			ftsLimit = 2
+			ftsTarget = 2
 		}
 
 		// Extract meaningful keywords from user's authentic question
@@ -664,16 +844,75 @@ MAPPING SCHEME FOR CHAPTER NUMBERS:
 		combinedEnglish := append([]string{}, payload.EnglishKeywords...)
 		combinedEnglish = append(combinedEnglish, questionKeywords...)
 
-		ftsMatches, err := h.db.SearchVersesFTS(req.SourceFilter, payload.SanskritKeywords, combinedEnglish, ftsLimit)
-		if err == nil {
-			for _, v := range ftsMatches {
-				maxAllowed := 5
-				if isSpecificVerseInquiry {
-					maxAllowed = 1
+		// Over-fetch candidates so we can re-rank by conceptual/Sanskrit overlap
+		ftsMatches, err := h.db.SearchVersesFTS(req.SourceFilter, payload.SanskritKeywords, combinedEnglish, ftsTarget*4)
+		if err == nil && len(ftsMatches) > 0 {
+			type scoredVerse struct {
+				verse *models.Verse
+				score int
+				idx   int
+			}
+			var scored []scoredVerse
+			for i, v := range ftsMatches {
+				if v == nil || seenVerseKeys[verseKey(v)] {
+					continue
 				}
-				if v != nil && !seenVerseIDs[v.ID] && len(fetchedVerses) < maxAllowed {
-					seenVerseIDs[v.ID] = true
-					fetchedVerses = append(fetchedVerses, v)
+				score := 0
+				var transBuf strings.Builder
+				for _, t := range v.Translations {
+					transBuf.WriteString(strings.ToLower(t.Text))
+					transBuf.WriteByte(' ')
+				}
+				transLower := transBuf.String()
+				translitLower := strings.ToLower(v.Transliteration)
+
+				for _, sk := range payload.SanskritKeywords {
+					if sk != "" && strings.Contains(v.SanskritText, sk) {
+						score += 5
+					}
+				}
+				for _, ek := range payload.EnglishKeywords {
+					ekLow := strings.ToLower(strings.TrimSpace(ek))
+					if ekLow != "" && (strings.Contains(transLower, ekLow) || strings.Contains(translitLower, ekLow)) {
+						score += 3
+					}
+				}
+				for _, qk := range questionKeywords {
+					if strings.Contains(transLower, qk) {
+						score += 1
+					}
+				}
+				scored = append(scored, scoredVerse{verse: v, score: score, idx: i})
+			}
+
+			sort.Slice(scored, func(i, j int) bool {
+				if scored[i].score != scored[j].score {
+					return scored[i].score > scored[j].score
+				}
+				return scored[i].idx < scored[j].idx
+			})
+
+			maxAllowed := 5
+			if isSpecificVerseInquiry {
+				maxAllowed = 1
+			}
+			sourceCounts := make(map[string]int)
+			for _, v := range fetchedVerses {
+				sourceCounts[strings.ToLower(v.SourceName)]++
+			}
+			for _, item := range scored {
+				if len(fetchedVerses) >= maxAllowed {
+					break
+				}
+				srcKey := strings.ToLower(item.verse.SourceName)
+				if (sfTrimmed == "" || sfLower == "all") && sourceCounts[srcKey] >= 3 {
+					continue
+				}
+				k := verseKey(item.verse)
+				if !seenVerseKeys[k] {
+					seenVerseKeys[k] = true
+					sourceCounts[srcKey]++
+					fetchedVerses = append(fetchedVerses, item.verse)
 				}
 			}
 		}
@@ -760,8 +999,8 @@ MAPPING SCHEME FOR CHAPTER NUMBERS:
 			if err == nil && len(entries) > 0 {
 				e := entries[0]
 				defPreview := e.Definition
-				if len(defPreview) > 200 {
-					defPreview = defPreview[:200] + "..."
+				if runes := []rune(defPreview); len(runes) > 200 {
+					defPreview = string(runes[:200]) + "..."
 				}
 				lexiconBuilder.WriteString(fmt.Sprintf("- **%s** [%s]: %s\n", e.Headword, e.Source, defPreview))
 			}
@@ -798,71 +1037,72 @@ MAPPING SCHEME FOR CHAPTER NUMBERS:
 
 	var langInstruction string
 	if strings.ToLower(targetLang) != "english" {
-		langInstruction = fmt.Sprintf("\n=======================================================\n🚨 MANDATORY RESPONSE LANGUAGE: %s (%s)\n1. YOU MUST WRITE THE ENTIRE RESPONSE IN THE %s LANGUAGE.\n2. All explanations, summaries, commentaries, and headers must be in %s.\n3. Do NOT reproduce full Sanskrit verses (they are displayed in the UI scripture cards). Mention key Sanskrit conceptual terms in parentheses where helpful.\n4. DO NOT OUTPUT IN ENGLISH.\n=======================================================\n", strings.ToUpper(targetLang), targetLang, targetLang, targetLang)
+		langInstruction = fmt.Sprintf("\nMANDATORY RESPONSE LANGUAGE: %s (%s).\n- Write the ENTIRE response (all headings, explanations, grammar notes, takeaways, and follow-up questions) in natural, easy-to-read %s.\n- Do NOT reproduce full Sanskrit verses (they are already shown in the UI cards). Mention key Sanskrit words in parentheses where helpful.\n- Do NOT output the explanation in English.\n", strings.ToUpper(targetLang), targetLang, targetLang)
+	}
+
+	intent := strings.ToLower(strings.TrimSpace(payload.Intent))
+	if isSpecificVerseInquiry || strings.Contains(qLower, "grammar") || strings.Contains(qLower, "word-by-word") || strings.Contains(qLower, "word by word") {
+		intent = "verse_breakdown"
+	}
+
+	var intentInstruction string
+	switch intent {
+	case "verse_breakdown":
+		intentInstruction = `RESPONSE FORMAT FOR VERSE BREAKDOWN:
+Structure your response clearly with these 3 concise sections (translate section headings if responding in a non-English language):
+1. **Simple Meaning**: Explain what the verse means in 2 to 3 plain, everyday sentences anyone can understand.
+2. **Word-by-Word & Sanskrit Grammar**: Split key Sanskrit compounds (*Sandhi* / *Padaccheda*) and explain important words with their grammatical role (case, verb tense, root/*dhātu* from the lexicon) in simple terms.
+3. **Everyday Takeaway**: 1 to 2 practical sentences on how to apply this verse in daily life.`
+	case "quick_definition":
+		intentInstruction = `RESPONSE FORMAT FOR QUICK DEFINITION:
+- Give a crisp, crystal-clear explanation in 1 short paragraph using everyday language, plus 1 relatable real-life example. Avoid unnecessary academic jargon.`
+	case "deep_philosophy":
+		intentInstruction = `RESPONSE FORMAT FOR DEEP PHILOSOPHY:
+- Provide a well-structured, thoughtful explanation grounded in the retrieved verses and classical commentaries, while keeping the language clear and accessible.`
+	default: // "practical_life" or general
+		intentInstruction = `RESPONSE FORMAT FOR PRACTICAL GUIDANCE:
+- Speak warmly and directly to the user's question in plain, everyday language (no heavy academic jargon; explain any Sanskrit term in simple words right away).
+- Give a direct answer in the very first sentence, followed by 2 to 3 short paragraphs or bullet points with practical guidance grounded in the retrieved verses.`
+	}
+
+	systemInstructionText := "You are DharmaPragya, a warm, clear, and trustworthy guide to Sanatan Dharma scriptures. " +
+		"Your goal is to make Vedic and Gita wisdom genuinely easy for ordinary people to understand and apply—never stiff, robotic, or overly academic. " +
+		"Ground every answer strictly in the provided verses, word meanings, lexicon, and commentaries. " +
+		"Weave verse references naturally (e.g., Bhagavad Gita 2.47) and never mention internal system artifacts like 'database' or 'retrieved context'. " +
+		"Never open with filler like 'In the vast ocean of Sanatan Dharma...'. " +
+		"Conclude with 2 to 3 short, natural follow-up questions under:\n---\n**Explore Further:**\n- *[Question 1]*\n- *[Question 2]*"
+	if langInstruction != "" {
+		systemInstructionText += "\n" + langInstruction
 	}
 
 	// Build Synthesis Prompt
 	var synthPrompt strings.Builder
-	synthPrompt.WriteString("You are an enlightened scholar, philosopher, and wise teacher of Sanatan Dharma (ऋषि/आचार्य). You communicate with profound intellectual depth, pristine philosophical clarity, Sanskrit philological precision, and practical spiritual compassion.\n")
-	if langInstruction != "" {
-		synthPrompt.WriteString(langInstruction)
-	}
 	if len(req.History) > 0 {
-		synthPrompt.WriteString("\nONGOING DIALOGUE CONTEXT:\n")
+		synthPrompt.WriteString("ONGOING DIALOGUE CONTEXT:\n")
 		for _, msg := range req.History {
 			role := "Seeker"
 			if msg.Role == "assistant" || msg.Role == "model" {
-				role = "AI Scholar"
+				role = "DharmaPragya"
 			}
 			synthPrompt.WriteString(fmt.Sprintf("%s: %s\n", role, msg.Content))
 		}
+		synthPrompt.WriteString("\n")
 	}
-	synthPrompt.WriteString(fmt.Sprintf(`
-Current Seeker Question: "%s"
+	synthPrompt.WriteString(fmt.Sprintf(`Current Question: "%s"
 
-Here are the retrieved sacred verses, word-by-word meanings, canonical lexicon derivations, and authoritative commentaries:
 %s
 
-You are DharmaPragya — converse directly with the seeker as a master teacher of Vedic wisdom. Deliver a deeply insightful, authentic, and satisfying exposition that directly illuminates the seeker's inquiry.
-
-CORE PRINCIPLES OF REASONING, PHILOSOPHY & FLUID CONVERSATION:
-
-1. SCRIPTURAL GROUNDING & DEEP REASONING:
-   - Ground your explanation firmly in the retrieved sacred verses, their philosophical context, and classical commentaries (e.g. Shankara, Ramanuja, Madhva, Dayananda).
-   - Unpack the doctrinal nuance: explain *why* and *how* the scripture resolves the philosophical problem or human dilemma.
-   - Quote key Sanskrit terms or shloka phrases in Devanagari with their profound spiritual meaning (e.g., *कर्मण्येवाधिकारस्ते*, *सर्वचैतन्यरूपां*, *अथातो ब्रह्मजिज्ञासा*, *स्थितप्रज्ञ*).
-   - Utilize the canonical Sanskrit root derivations (*dhātu*) from the lexicon above to reveal the true etymological depth of the words.
-
-2. FLUID, DYNAMIC LENGTH (Match the Question's Natural Scope):
-   - Do NOT produce mechanical, repetitive padding or unnecessary preamble (NEVER begin with generic filler like "In the vast ocean of Sanatan Dharma...", "This is a profound question...").
-   - Jump straight to the direct, illuminating answer in the opening sentences.
-   - Proportional Scope:
-     • For focused, definitional, or specific verse inquiries: Deliver a concise, powerful, and complete explanation (1 to 2 rich, focused paragraphs).
-     • For practical life challenges (anxiety, grief, anger, duty): Provide compassionate, actionable guidance directly derived from the verses (2 to 3 well-developed paragraphs).
-     • For deep metaphysical, comparative, or multi-verse inquiries: Provide a comprehensive, structured philosophical exposition with full doctrinal depth.
-   - Never truncate or cut off meaningful wisdom. Let the explanation be as complete and satisfying as the question deserves.
-
-3. CONVERSATIONAL ELEGANCE:
-   - Speak with reverence, warmth, intellectual dignity, and directness.
-   - Weave sacred coordinates naturally into your speech (e.g., *Bhagavad Gita 2.47*, *Isha Upanishad 1*, *Rigveda 10.129*).
-   - Never mention "database", "retrieved verses", or technical system artifacts.
-
-4. THOUGHTFUL EXPLORATION:
-   - Conclude with 2 to 3 natural, insightful follow-up questions that invite the seeker to deepen their contemplation:
----
-**Explore Further:**
-- *[First natural follow-up question]*
-- *[Second natural follow-up question]*
-- *[Third natural follow-up question]*
-
-5. OFF-TOPIC GUARDRAIL:
-   - If the question is completely unrelated to Sanatan Dharma, spirituality, ethics, philosophy, or scripture, politely decline in one sentence and guide the seeker toward sacred inquiry.
+Sacred Verse Context (verse text, word-by-word meanings, lexicon roots, and commentaries):
 %s
-`, req.Question, contextBuilder.String(), langInstruction))
+%s
+`, req.Question, intentInstruction, contextBuilder.String(), langInstruction))
 
 	if isStreaming {
 		// Streaming mode: Generate markdown stream directly
 		synthModel := client.GenerativeModel(modelName)
+		synthModel.SystemInstruction = &genai.Content{
+			Parts: []genai.Part{genai.Text(systemInstructionText)},
+		}
 		iter := synthModel.GenerateContentStream(ctx, genai.Text(synthPrompt.String()))
 		for {
 			chunkResp, err := iter.Next()
@@ -899,6 +1139,9 @@ CORE PRINCIPLES OF REASONING, PHILOSOPHY & FLUID CONVERSATION:
 
 	// Non-streaming fallback: Structured JSON schema verification
 	synthModel := client.GenerativeModel(modelName)
+	synthModel.SystemInstruction = &genai.Content{
+		Parts: []genai.Part{genai.Text(systemInstructionText)},
+	}
 	synthModel.ResponseMIMEType = "application/json"
 	synthModel.ResponseSchema = &genai.Schema{
 		Type: genai.TypeObject,
@@ -930,7 +1173,7 @@ CORE PRINCIPLES OF REASONING, PHILOSOPHY & FLUID CONVERSATION:
 		return
 	}
 
-	if len(synthResp.Candidates) == 0 || len(synthResp.Candidates[0].Content.Parts) == 0 {
+	if len(synthResp.Candidates) == 0 || synthResp.Candidates[0].Content == nil || len(synthResp.Candidates[0].Content.Parts) == 0 {
 		http.Error(w, "Failed to synthesize: Empty AI candidate response", http.StatusInternalServerError)
 		return
 	}
@@ -986,6 +1229,10 @@ func (h *Handler) ReadVedas(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if h.askLimiter != nil && !h.askLimiter.allow(clientIP(r)) {
+		http.Error(w, "Rate limit exceeded. Please wait a moment before asking again.", http.StatusTooManyRequests)
+		return
+	}
 
 	veda := r.URL.Query().Get("veda")
 	div1Str := r.URL.Query().Get("div1")
@@ -1015,8 +1262,23 @@ func (h *Handler) ReadVedas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	div1, _ := strconv.Atoi(div1Str)
-	div2, _ := strconv.Atoi(div2Str)
+	var div1, div2 int
+	if div1Str != "" {
+		var err error
+		div1, err = strconv.Atoi(div1Str)
+		if err != nil || div1 < 0 {
+			http.Error(w, "Invalid div1 parameter", http.StatusBadRequest)
+			return
+		}
+	}
+	if div2Str != "" {
+		var err error
+		div2, err = strconv.Atoi(div2Str)
+		if err != nil || div2 < 0 {
+			http.Error(w, "Invalid div2 parameter", http.StatusBadRequest)
+			return
+		}
+	}
 
 	mantras, err := h.db.GetVedaMantras(veda, div1, div2)
 	if err != nil {
@@ -1037,13 +1299,21 @@ func (h *Handler) SearchVedas(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if h.askLimiter != nil && !h.askLimiter.allow(clientIP(r)) {
+		http.Error(w, "Rate limit exceeded. Please wait a moment before asking again.", http.StatusTooManyRequests)
+		return
+	}
 
 	q := r.URL.Query().Get("q")
 	veda := r.URL.Query().Get("veda")
 	limitStr := r.URL.Query().Get("limit")
+	const maxSearchLimit = 100
 	limit := 15
 	if limitStr != "" {
 		if parsed, err := strconv.Atoi(limitStr); err == nil && parsed > 0 {
+			if parsed > maxSearchLimit {
+				parsed = maxSearchLimit
+			}
 			limit = parsed
 		}
 	}
@@ -1054,6 +1324,9 @@ func (h *Handler) SearchVedas(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(q) == "" {
 		json.NewEncoder(w).Encode([]models.VedaMantra{})
 		return
+	}
+	if qRunes := []rune(q); len(qRunes) > 200 {
+		q = string(qRunes[:200])
 	}
 
 	results, err := h.db.SearchVedas(q, veda, limit)

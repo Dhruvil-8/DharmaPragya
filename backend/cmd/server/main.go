@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"dharmapragya/internal/api"
 	"dharmapragya/internal/storage"
@@ -19,11 +20,13 @@ type gzipResponseWriter struct {
 	io.Writer
 	http.ResponseWriter
 	wroteHeader bool
+	skipGzip    bool
 }
 
 func (w *gzipResponseWriter) WriteHeader(status int) {
 	w.wroteHeader = true
 	if status == http.StatusNotModified || status == http.StatusNoContent {
+		w.skipGzip = true
 		w.Header().Del("Content-Encoding")
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -33,10 +36,19 @@ func (w *gzipResponseWriter) Write(b []byte) (int, error) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
+	if w.skipGzip {
+		return w.ResponseWriter.Write(b)
+	}
 	return w.Writer.Write(b)
 }
 
 func (w *gzipResponseWriter) Flush() {
+	if w.skipGzip {
+		if f, ok := w.ResponseWriter.(http.Flusher); ok {
+			f.Flush()
+		}
+		return
+	}
 	if f, ok := w.Writer.(interface{ Flush() error }); ok {
 		_ = f.Flush()
 	}
@@ -53,8 +65,12 @@ func gzipMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Encoding", "gzip")
 		gz := gzip.NewWriter(w)
-		defer gz.Close()
 		gzw := &gzipResponseWriter{Writer: gz, ResponseWriter: w}
+		defer func() {
+			if !gzw.skipGzip {
+				_ = gz.Close()
+			}
+		}()
 		next(gzw, r)
 	}
 }
@@ -87,9 +103,14 @@ func ensureUnpacked(dbPath, zipPath string) {
 				log.Printf("Warning: could not create %s: %v", dbPath, err)
 				continue
 			}
-			_, _ = io.Copy(out, rc)
+			_, copyErr := io.Copy(out, rc)
 			out.Close()
 			rc.Close()
+			if copyErr != nil {
+				_ = os.Remove(dbPath)
+				log.Printf("Warning: failed to unpack %s: %v", dbPath, copyErr)
+				continue
+			}
 			log.Printf("Successfully unpacked %s", dbPath)
 			break
 		}
@@ -159,7 +180,14 @@ func main() {
 		port = "8080"
 	}
 	log.Printf("Server listening on :%s (scriptures.db + vedas.db + dictionary.db active)\n", port)
-	if err := http.ListenAndServe(":" + port, nil); err != nil {
+	srv := &http.Server{
+		Addr:              ":" + port,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

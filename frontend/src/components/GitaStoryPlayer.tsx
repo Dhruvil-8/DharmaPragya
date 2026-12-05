@@ -417,7 +417,10 @@ export default function GitaStoryPlayer({
     }
   };
 
-  // Keyboard navigation shortcuts
+  // Keyboard navigation shortcuts (ref avoids re-attaching listener on every audio timeupdate)
+  const keyHandlersRef = useRef({ togglePlayPause, handleNextVerse, handlePrevVerse, toggleFullscreen });
+  keyHandlersRef.current = { togglePlayPause, handleNextVerse, handlePrevVerse, toggleFullscreen };
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't intercept if an input or select is focused
@@ -427,23 +430,23 @@ export default function GitaStoryPlayer({
 
       if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
-        togglePlayPause();
+        keyHandlersRef.current.togglePlayPause();
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        handleNextVerse();
+        keyHandlersRef.current.handleNextVerse();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        handlePrevVerse();
+        keyHandlersRef.current.handlePrevVerse();
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
-        toggleFullscreen();
+        keyHandlersRef.current.toggleFullscreen();
       } else if (e.key === 'h' || e.key === 'H') {
         setIsHudVisible(prev => !prev);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+  }, []);
 
   // Animated Background Canvas: Cosmic Prana Particles & Sacred Stardust
   useEffect(() => {

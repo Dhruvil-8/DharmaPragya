@@ -20,6 +20,10 @@ export async function GET(req: Request) {
       cache: 'no-store',
     });
 
+    if (!res.ok) {
+      return NextResponse.json({ error: 'Failed to search scriptures from backend' }, { status: res.status });
+    }
+
     const data = await res.json();
 
     const headers = new Headers();

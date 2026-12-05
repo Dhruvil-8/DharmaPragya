@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
-export const revalidate = 86400;
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 const DEFAULT_BACKEND_URL = 'https://dhruvil8-dharmapragya.hf.space';
 
@@ -17,9 +18,13 @@ export async function GET(req: Request) {
       headers: {
         'X-App-Token': secret
       },
-      next: { revalidate: 86400 }
+      cache: 'no-store'
     });
-    
+
+    if (!res.ok) {
+      return NextResponse.json({ error: 'Dictionary lookup failed' }, { status: res.status });
+    }
+
     const data = await res.json();
     
     const headers = new Headers();

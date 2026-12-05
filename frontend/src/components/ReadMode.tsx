@@ -1491,7 +1491,10 @@ export default function ReadMode({
             effectiveLanguage={effectiveLanguage}
             onSelectLanguage={(lang) => {
               setPreferredLanguage(lang);
-              if (typeof window !== 'undefined') localStorage.setItem('preferredLanguage', lang);
+              if (typeof window !== 'undefined') {
+                localStorage.setItem('preferredLanguage', lang);
+                window.dispatchEvent(new Event('dharmapragya:langchange'));
+              }
             }}
             fontSize={fontSize}
             onChangeFontSize={handleFontSizeChange}

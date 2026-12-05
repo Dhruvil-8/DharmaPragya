@@ -115,7 +115,7 @@ export default function SavedVerses({
           ) : (
             bookmarks.map((item) => (
               <div
-                key={item.id}
+                key={`${item.source_name}-${item.chapter_number}-${item.verse_number}-${item.id}`}
                 onClick={() => handleVerseClick(item)}
                 className="group p-4 bg-white dark:bg-slate-900/90 hover:bg-cream-200/90 dark:hover:bg-slate-800/90 border border-cream-300 dark:border-amber-500/20 hover:border-saffron-400 dark:hover:border-amber-500/40 rounded-2xl shadow-2xs hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between space-y-2.5"
               >
