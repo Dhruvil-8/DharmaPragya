@@ -5,7 +5,75 @@ export const maxDuration = 60;
 
 const DEFAULT_BACKEND_URL = 'https://dhruvil8-dharmapragya.hf.space';
 
+const ASK_RATE_LIMIT = 12;
+const ASK_WINDOW_MS = 60_000;
+const askBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(req: Request): string {
+  const realIp = req.headers.get('x-real-ip');
+  if (realIp) return realIp.trim();
+  const xff = req.headers.get('x-forwarded-for');
+  if (xff) {
+    const parts = xff.split(',');
+    return parts[parts.length - 1].trim() || 'unknown';
+  }
+  return 'unknown';
+}
+
+function checkRateLimit(ip: string): boolean {
+  const now = Date.now();
+  if (askBuckets.size > 1000) {
+    for (const [k, v] of askBuckets) {
+      if (now > v.resetAt) askBuckets.delete(k);
+    }
+  }
+  const bucket = askBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    askBuckets.set(ip, { count: 1, resetAt: now + ASK_WINDOW_MS });
+    return true;
+  }
+  if (bucket.count >= ASK_RATE_LIMIT) return false;
+  bucket.count += 1;
+  return true;
+}
+
+function isAllowedBrowserOrigin(req: Request): boolean {
+  if (process.env.NODE_ENV !== 'production') return true;
+  const host = req.headers.get('host')?.toLowerCase() || '';
+  const origin = req.headers.get('origin')?.toLowerCase() || '';
+  const referer = req.headers.get('referer')?.toLowerCase() || '';
+  const fetchSite = req.headers.get('sec-fetch-site')?.toLowerCase() || '';
+
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      return originHost === host || originHost.endsWith('.vercel.app');
+    } catch {
+      return false;
+    }
+  }
+  if (fetchSite === 'same-origin') return true;
+  if (referer && host) {
+    try {
+      return new URL(referer).host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export async function POST(req: Request) {
+  if (!isAllowedBrowserOrigin(req)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+  if (!checkRateLimit(getClientIp(req))) {
+    return NextResponse.json(
+      { error: 'Rate limit exceeded. Please wait a moment before asking again.' },
+      { status: 429 },
+    );
+  }
+
   const backendUrl = process.env.BACKEND_URL || DEFAULT_BACKEND_URL;
   const secret = process.env.FRONTEND_SECRET || '';
 
@@ -38,7 +106,7 @@ export async function POST(req: Request) {
           safeMessage = parsed.error;
         }
       } catch {
-        if (errorText && errorText.length < 120 && !errorText.includes('key=') && !errorText.includes('AIza')) {
+        if (errorText && errorText.length < 120 && !errorText.includes('key=') && !errorText.includes('AIza') && !errorText.includes('AQ.')) {
           safeMessage = errorText.trim();
         }
       }

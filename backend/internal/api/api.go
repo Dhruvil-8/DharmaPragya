@@ -32,8 +32,9 @@ var (
 	keyParamRegex = regexp.MustCompile(`(?i)([?&]key=)[^&"'\s\\>]+`)
 	// Matches URL-encoded query parameters like %26key%3D... or %3Fkey%3D...
 	keyEncodedParamRegex = regexp.MustCompile(`(?i)(%26key%3D|%3Fkey%3D)[^%&"'\s\\>]+`)
-	// Matches standard Google API keys (starts with AIza and has 35 base64/url chars)
+	// Matches standard Google API keys (AIza...) and newer Gemini API keys (AQ....)
 	googleKeyRegex = regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`)
+	aqKeyRegex     = regexp.MustCompile(`AQ\.[0-9A-Za-z._\-]{12,}`)
 )
 
 // SanitizeText strips or redacts sensitive API keys and credentials from strings.
@@ -44,6 +45,7 @@ func SanitizeText(s string) string {
 	s = keyParamRegex.ReplaceAllString(s, "${1}[REDACTED]")
 	s = keyEncodedParamRegex.ReplaceAllString(s, "${1}[REDACTED]")
 	s = googleKeyRegex.ReplaceAllString(s, "[REDACTED]")
+	s = aqKeyRegex.ReplaceAllString(s, "[REDACTED]")
 
 	// Explicitly redact known environment keys if present
 	if k := os.Getenv("GEMINI_API_KEY"); len(k) >= 5 {
@@ -129,8 +131,8 @@ func (l *ipRateLimiter) allow(ip string) bool {
 
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if first, _, ok := strings.Cut(xff, ","); ok {
-			return strings.TrimSpace(first)
+		if idx := strings.LastIndex(xff, ","); idx != -1 {
+			return strings.TrimSpace(xff[idx+1:])
 		}
 		return strings.TrimSpace(xff)
 	}

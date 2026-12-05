@@ -41,44 +41,6 @@
           }
         }
       }
-    },
-    "/api/ask": {
-      "post": {
-        "summary": "Inquire with Scriptural AI Synthesizer",
-        "description": "Submit a philosophical or life inquiry to receive synthesized insights grounded in verified scripture citations.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "query": {
-                    "type": "string",
-                    "description": "The spiritual or philosophical question."
-                  },
-                  "source_filter": {
-                    "type": "string",
-                    "default": "All",
-                    "description": "Filter by scripture name or 'All'."
-                  },
-                  "language": {
-                    "type": "string",
-                    "default": "english",
-                    "enum": ["english", "hindi"]
-                  }
-                },
-                "required": ["query"]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Synthesized AI response with direct citations and verse cards"
-          }
-        }
-      }
     }
   }
 }
