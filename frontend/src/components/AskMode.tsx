@@ -2,23 +2,23 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { ConversationalMessage, ChatHistoryMessage, VerseData } from '../types';
 import { useSpeechHandler } from '../hooks/useSpeechHandler';
-import { 
-  Compass, 
-  AlertCircle, 
-  ArrowRight, 
-  Mic, 
-  MicOff, 
-  Volume2, 
-  VolumeX, 
-  RefreshCw, 
-  User, 
-  Bot, 
-  ChevronDown, 
-  ChevronUp, 
-  Lock, 
-  Scroll, 
-  ExternalLink, 
-  Sparkles 
+import {
+  Compass,
+  AlertCircle,
+  ArrowRight,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  RefreshCw,
+  User,
+  Bot,
+  ChevronDown,
+  ChevronUp,
+  Lock,
+  Scroll,
+  ExternalLink,
+  Sparkles
 } from 'lucide-react';
 
 interface AskModeProps {
@@ -124,6 +124,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedVerseMap, setExpandedVerseMap] = useState<Record<string, boolean>>({});
+  const [isTurnstileVerified, setIsTurnstileVerified] = useState(false);
 
   const isUserAtBottomRef = useRef(true);
   const scrollThrottleRef = useRef<number | null>(null);
@@ -235,11 +236,13 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
         sitekey: TURNSTILE_SITE_KEY,
         callback: (token: string) => {
           turnstileTokenRef.current = token;
+          setIsTurnstileVerified(true);
           const waiters = turnstileWaitersRef.current.splice(0);
           waiters.forEach(resolve => resolve(token));
         },
         'expired-callback': () => {
           turnstileTokenRef.current = '';
+          setIsTurnstileVerified(false);
         },
       });
     };
@@ -362,6 +365,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
 
       if (turnstileWidgetIdRef.current && window.turnstile) {
         turnstileTokenRef.current = '';
+        setIsTurnstileVerified(false);
         window.turnstile.reset(turnstileWidgetIdRef.current);
       }
 
@@ -637,7 +641,11 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
       </div>
 
       {TURNSTILE_SITE_KEY && (
-        <div ref={turnstileContainerRef} className="flex justify-center my-2" />
+        <div
+          ref={turnstileContainerRef}
+          className={isTurnstileVerified ? 'hidden' : 'flex justify-center my-2'}
+          aria-hidden={isTurnstileVerified}
+        />
       )}
 
       {/* 2. Conversational Message Thread */}
