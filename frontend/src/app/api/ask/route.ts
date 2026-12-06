@@ -63,11 +63,35 @@ function isAllowedBrowserOrigin(req: Request): boolean {
   return false;
 }
 
+async function verifyTurnstile(token: unknown, ip: string): Promise<boolean> {
+  const secret = process.env.TURNSTILE_SECRET_KEY;
+  if (!secret) return true;
+  if (typeof token !== 'string' || !token) return false;
+  try {
+    const form = new URLSearchParams();
+    form.set('secret', secret);
+    form.set('response', token);
+    if (ip && ip !== 'unknown') form.set('remoteip', ip);
+
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return data.success === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(req: Request) {
   if (!isAllowedBrowserOrigin(req)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
-  if (!checkRateLimit(getClientIp(req))) {
+  const clientIp = getClientIp(req);
+  if (!checkRateLimit(clientIp)) {
     return NextResponse.json(
       { error: 'Rate limit exceeded. Please wait a moment before asking again.' },
       { status: 429 },
@@ -79,7 +103,16 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
-    const isStreamRequested = body.stream === true || req.headers.get('accept')?.includes('text/event-stream');
+    const { turnstileToken, ...forwardBody } = body ?? {};
+    const turnstileOk = await verifyTurnstile(turnstileToken, clientIp);
+    if (!turnstileOk) {
+      return NextResponse.json(
+        { error: 'Bot verification failed. Please wait a moment or refresh the page.' },
+        { status: 403 },
+      );
+    }
+
+    const isStreamRequested = forwardBody.stream === true || req.headers.get('accept')?.includes('text/event-stream');
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -88,13 +121,13 @@ export async function POST(req: Request) {
 
     if (isStreamRequested) {
       headers['Accept'] = 'text/event-stream';
-      body.stream = true;
+      forwardBody.stream = true;
     }
 
     const res = await fetch(`${backendUrl}/api/ask`, {
       method: 'POST',
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(forwardBody),
     });
 
     if (!res.ok) {

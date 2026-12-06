@@ -103,6 +103,18 @@ function readGlobalLanguage(): string {
   return 'english';
 }
 
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '';
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (container: HTMLElement, opts: { sitekey: string; size?: string; callback?: (token: string) => void; 'expired-callback'?: () => void }) => string;
+      reset: (widgetId?: string) => void;
+      remove: (widgetId?: string) => void;
+    };
+  }
+}
+
 export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: AskModeProps) {
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('All');
@@ -115,6 +127,9 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
 
   const isUserAtBottomRef = useRef(true);
   const scrollThrottleRef = useRef<number | null>(null);
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileTokenRef = useRef<string>('');
+  const turnstileWidgetIdRef = useRef<string | null>(null);
   const lastInitialPromptTimestamp = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -209,6 +224,44 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
     }
   }, [initialPrompt]);
 
+  // Optional Cloudflare Turnstile invisible widget (active when NEXT_PUBLIC_TURNSTILE_SITE_KEY is set)
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || typeof window === 'undefined') return;
+    let cancelled = false;
+    const renderWidget = () => {
+      if (cancelled || !window.turnstile || !turnstileContainerRef.current || turnstileWidgetIdRef.current) return;
+      turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
+        sitekey: TURNSTILE_SITE_KEY,
+        callback: (token: string) => {
+          turnstileTokenRef.current = token;
+        },
+        'expired-callback': () => {
+          turnstileTokenRef.current = '';
+        },
+      });
+    };
+
+    if (window.turnstile) {
+      renderWidget();
+    } else if (!document.querySelector('script[data-turnstile]')) {
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.defer = true;
+      script.dataset.turnstile = 'true';
+      script.onload = renderWidget;
+      document.head.appendChild(script);
+    }
+
+    return () => {
+      cancelled = true;
+      if (turnstileWidgetIdRef.current && window.turnstile) {
+        window.turnstile.remove(turnstileWidgetIdRef.current);
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, []);
+
   const executeInquiry = useCallback(async (inquiryText: string, currentSource: string) => {
     if (!inquiryText.trim() || isAiLoading || isLimitReached) return;
 
@@ -270,9 +323,15 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
           language: readGlobalLanguage() || language,
           history: historyPayload,
           stream: true,
+          ...(turnstileTokenRef.current ? { turnstileToken: turnstileTokenRef.current } : {}),
         }),
         signal: controller.signal,
       });
+
+      if (turnstileWidgetIdRef.current && window.turnstile) {
+        turnstileTokenRef.current = '';
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+      }
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -544,6 +603,10 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
           )}
         </div>
       </div>
+
+      {TURNSTILE_SITE_KEY && (
+        <div ref={turnstileContainerRef} className="flex justify-center my-2" />
+      )}
 
       {/* 2. Conversational Message Thread */}
       {messages.length > 0 ? (
