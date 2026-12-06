@@ -130,6 +130,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
   const turnstileTokenRef = useRef<string>('');
   const turnstileWidgetIdRef = useRef<string | null>(null);
+  const turnstileWaitersRef = useRef<Array<(token: string) => void>>([]);
   const lastInitialPromptTimestamp = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -224,7 +225,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
     }
   }, [initialPrompt]);
 
-  // Optional Cloudflare Turnstile invisible widget (active when NEXT_PUBLIC_TURNSTILE_SITE_KEY is set)
+  // Optional Cloudflare Turnstile widget (active when NEXT_PUBLIC_TURNSTILE_SITE_KEY is set)
   useEffect(() => {
     if (!TURNSTILE_SITE_KEY || typeof window === 'undefined') return;
     let cancelled = false;
@@ -234,6 +235,8 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
         sitekey: TURNSTILE_SITE_KEY,
         callback: (token: string) => {
           turnstileTokenRef.current = token;
+          const waiters = turnstileWaitersRef.current.splice(0);
+          waiters.forEach(resolve => resolve(token));
         },
         'expired-callback': () => {
           turnstileTokenRef.current = '';
@@ -243,14 +246,25 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
 
     if (window.turnstile) {
       renderWidget();
-    } else if (!document.querySelector('script[data-turnstile]')) {
-      const script = document.createElement('script');
-      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-      script.async = true;
-      script.defer = true;
-      script.dataset.turnstile = 'true';
-      script.onload = renderWidget;
-      document.head.appendChild(script);
+    } else {
+      let script = document.querySelector<HTMLScriptElement>('script[data-turnstile]');
+      if (!script) {
+        script = document.createElement('script');
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+        script.dataset.turnstile = 'true';
+        document.head.appendChild(script);
+      }
+      script.addEventListener('load', renderWidget);
+      return () => {
+        cancelled = true;
+        script?.removeEventListener('load', renderWidget);
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+          turnstileWidgetIdRef.current = null;
+        }
+      };
     }
 
     return () => {
@@ -260,6 +274,23 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
         turnstileWidgetIdRef.current = null;
       }
     };
+  }, []);
+
+  const waitForTurnstileToken = useCallback((timeoutMs = 10000): Promise<string> => {
+    if (!TURNSTILE_SITE_KEY || turnstileTokenRef.current) {
+      return Promise.resolve(turnstileTokenRef.current);
+    }
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        turnstileWaitersRef.current = turnstileWaitersRef.current.filter(fn => fn !== onToken);
+        resolve(turnstileTokenRef.current);
+      }, timeoutMs);
+      const onToken = (token: string) => {
+        window.clearTimeout(timer);
+        resolve(token);
+      };
+      turnstileWaitersRef.current.push(onToken);
+    });
   }, []);
 
   const executeInquiry = useCallback(async (inquiryText: string, currentSource: string) => {
@@ -310,6 +341,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
       }));
 
     try {
+      const turnstileToken = await waitForTurnstileToken();
       const response = await fetch(`${apiBaseUrl}/api/ask`, {
         method: 'POST',
         headers: {
@@ -323,7 +355,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
           language: readGlobalLanguage() || language,
           history: historyPayload,
           stream: true,
-          ...(turnstileTokenRef.current ? { turnstileToken: turnstileTokenRef.current } : {}),
+          ...(turnstileToken ? { turnstileToken } : {}),
         }),
         signal: controller.signal,
       });
@@ -471,7 +503,7 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
     } finally {
       setIsAiLoading(false);
     }
-  }, [apiBaseUrl, isAiLoading, isLimitReached, language, messages, stopSpeaking]);
+  }, [apiBaseUrl, isAiLoading, isLimitReached, language, messages, stopSpeaking, waitForTurnstileToken]);
 
   // Handle Initial Prompt Triggers (e.g. from "Ask AI about this Verse")
   useEffect(() => {
