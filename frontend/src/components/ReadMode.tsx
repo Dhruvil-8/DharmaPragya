@@ -193,6 +193,74 @@ export default function ReadMode({
     },
   };
   const proseMeta = currentSource ? PROSE_PD_SOURCES[currentSource] : undefined;
+  const [proseTOC, setProseTOC] = useState<{ index: number; chapter: string; author: string; chunk_count: number }[]>([]);
+  const [proseSectionIdx, setProseSectionIdx] = useState<number>(0);
+  const [proseContent, setProseContent] = useState<{ chapter: string; author: string; paragraphs: string[]; total_sections: number } | null>(null);
+  const [proseLoading, setProseLoading] = useState<boolean>(false);
+  const [proseError, setProseError] = useState<string | null>(null);
+
+  // Reset prose state when source changes
+  useEffect(() => {
+    setProseTOC([]);
+    setProseContent(null);
+    setProseSectionIdx(0);
+    setProseError(null);
+  }, [currentSource]);
+
+  // Fetch Table of Contents when user opens the English Prose (PD) tab
+  useEffect(() => {
+    if (!proseMeta || readerTab !== 'prose' || !currentSource || proseTOC.length > 0) return;
+    let cancelled = false;
+    setProseLoading(true);
+    setProseError(null);
+    fetch(`${apiBaseUrl}/api/prose?source=${encodeURIComponent(currentSource)}&list=1`)
+      .then(r => {
+        if (!r.ok) throw new Error('Could not load English prose index');
+        return r.json();
+      })
+      .then(data => {
+        if (!cancelled) {
+          setProseTOC(Array.isArray(data.sections) ? data.sections : []);
+        }
+      })
+      .catch(err => {
+        if (!cancelled) setProseError(err.message || 'English prose unavailable');
+      })
+      .finally(() => {
+        if (!cancelled) setProseLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [apiBaseUrl, currentSource, proseMeta, proseTOC.length, readerTab]);
+
+  // Fetch selected section's seamless prose paragraphs
+  useEffect(() => {
+    if (!proseMeta || readerTab !== 'prose' || !currentSource) return;
+    let cancelled = false;
+    setProseLoading(true);
+    setProseError(null);
+    fetch(`${apiBaseUrl}/api/prose?source=${encodeURIComponent(currentSource)}&section=${proseSectionIdx}`)
+      .then(r => {
+        if (!r.ok) throw new Error('Could not load English prose section');
+        return r.json();
+      })
+      .then(data => {
+        if (!cancelled) {
+          setProseContent({
+            chapter: data.chapter || currentSource,
+            author: data.author || proseMeta.translator,
+            paragraphs: Array.isArray(data.paragraphs) ? data.paragraphs : [],
+            total_sections: Number(data.total_sections || 0),
+          });
+        }
+      })
+      .catch(err => {
+        if (!cancelled) setProseError(err.message || 'English prose unavailable');
+      })
+      .finally(() => {
+        if (!cancelled) setProseLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [apiBaseUrl, currentSource, proseMeta, proseSectionIdx, readerTab]);
 
   // React Query client for cached, deduplicated navigation across chapters & Vedas
   const queryClient = useQueryClient();
@@ -1665,35 +1733,113 @@ export default function ReadMode({
               )}
 
               {proseMeta && readerTab === 'prose' ? (
-                <div className="p-6 rounded-2xl bg-amber-50/60 dark:bg-slate-900/80 border border-amber-200/80 dark:border-amber-500/25 space-y-3">
-                  <div className="text-xs font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-400">
-                    Public-Domain English Prose · {currentSource}
+                <article className="mx-auto max-w-3xl rounded-2xl bg-white dark:bg-slate-900/90 border border-cream-300 dark:border-amber-500/25 shadow-xs overflow-hidden">
+                  {/* Sticky-style Compact Reader Bar: Index Jump + Prev / Next */}
+                  <div className="p-4 sm:p-5 bg-cream-50/90 dark:bg-slate-900 border-b border-cream-300/80 dark:border-amber-500/20 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-400">
+                        Public-Domain English Prose · {currentSource}
+                      </span>
+                      <span className="text-[11px] text-stone-500 dark:text-slate-400">
+                        {proseContent?.author || proseMeta.translator}
+                      </span>
+                    </div>
+
+                    {proseTOC.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor="prose-index-select" className="text-[11px] font-bold text-stone-600 dark:text-slate-300 shrink-0">
+                          Index:
+                        </label>
+                        <select
+                          id="prose-index-select"
+                          value={proseSectionIdx}
+                          onChange={e => setProseSectionIdx(Number(e.target.value))}
+                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-cream-400 dark:border-amber-500/30 text-xs font-medium text-stone-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+                        >
+                          {proseTOC.map(item => (
+                            <option key={item.index} value={item.index}>
+                              {item.chapter}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="inline-flex gap-1.5">
+                          <button
+                            type="button"
+                            disabled={proseSectionIdx <= 0}
+                            onClick={() => setProseSectionIdx(i => Math.max(0, i - 1))}
+                            className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-cream-400 dark:border-amber-500/30 text-xs font-bold text-stone-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
+                          >
+                            ← Prev
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!proseContent || proseSectionIdx >= proseContent.total_sections - 1}
+                            onClick={() => setProseSectionIdx(i => i + 1)}
+                            className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-cream-400 dark:border-amber-500/30 text-xs font-bold text-stone-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
+                          >
+                            Next →
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                      {proseMeta.note}
+                    </p>
                   </div>
-                  <p className="text-sm font-semibold text-stone-800 dark:text-slate-200">
-                    Translator: {proseMeta.translator}
-                  </p>
-                  <p className="text-sm leading-relaxed text-stone-700 dark:text-slate-300">
-                    {proseMeta.note}
-                  </p>
-                  <div className="flex flex-wrap gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setReaderTab('sanskrit')}
-                      className="px-4 py-2 rounded-xl bg-white dark:bg-slate-800 border border-cream-400 dark:border-amber-500/30 text-xs font-bold text-stone-800 dark:text-slate-200 hover:bg-cream-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                    >
-                      ← Back to Sanskrit Verses
-                    </button>
-                    {onAskAboutVerse && chapterData[0] && (
-                      <button
-                        type="button"
-                        onClick={() => onAskAboutVerse(chapterData[0])}
-                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-saffron-500 to-terracotta-600 text-white text-xs font-bold shadow-xs hover:opacity-95 transition-opacity cursor-pointer"
-                      >
-                        Search in Ask AI →
-                      </button>
+
+                  {/* Seamless Scroll Book Body (continuous prose paragraphs, not verse cards) */}
+                  <div className="px-6 py-7 sm:px-10 sm:py-9 font-serif text-[15px] sm:text-base leading-[1.9] text-stone-800 dark:text-slate-200 space-y-5">
+                    {proseLoading && (
+                      <div className="py-10 text-center text-sm font-sans text-stone-500 dark:text-slate-400 animate-pulse">
+                        Loading English prose section…
+                      </div>
+                    )}
+                    {!proseLoading && proseError && (
+                      <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-500/30 text-xs font-sans text-amber-900 dark:text-amber-200">
+                        {proseError}
+                      </div>
+                    )}
+                    {!proseLoading && !proseError && proseContent && (
+                      <>
+                        <h2 className="text-lg sm:text-xl font-bold text-saffron-950 dark:text-amber-200 tracking-tight pb-2 border-b border-cream-200 dark:border-slate-800">
+                          {proseContent.chapter}
+                        </h2>
+                        {proseContent.paragraphs.map((para, pIdx) => (
+                          <p key={pIdx} className="whitespace-pre-wrap">
+                            {para}
+                          </p>
+                        ))}
+                        <div className="pt-6 mt-4 border-t border-cream-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 font-sans">
+                          <button
+                            type="button"
+                            disabled={proseSectionIdx <= 0}
+                            onClick={() => {
+                              setProseSectionIdx(i => Math.max(0, i - 1));
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="px-4 py-2 rounded-xl bg-cream-100 dark:bg-slate-800 border border-cream-400 dark:border-amber-500/30 text-xs font-bold text-stone-800 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
+                          >
+                            ← Previous Section
+                          </button>
+                          <span className="text-[11px] font-medium text-stone-500 dark:text-slate-400">
+                            Section {proseSectionIdx + 1} of {proseContent.total_sections}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={proseSectionIdx >= proseContent.total_sections - 1}
+                            onClick={() => {
+                              setProseSectionIdx(i => i + 1);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="px-4 py-2 rounded-xl bg-gradient-to-r from-saffron-500 to-terracotta-600 text-white text-xs font-bold shadow-xs disabled:opacity-40 cursor-pointer"
+                          >
+                            Next Section →
+                          </button>
+                        </div>
+                      </>
                     )}
                   </div>
-                </div>
+                </article>
               ) : (
                 <>
               {chapterData.slice(0, visibleCount).map((verse, idx) => (

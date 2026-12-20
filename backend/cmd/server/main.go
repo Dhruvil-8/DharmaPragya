@@ -157,6 +157,7 @@ func main() {
 	defer handler.Close()
 
 	http.HandleFunc("/api/read", gzipMiddleware(handler.ReadVerses))
+	http.HandleFunc("/api/prose", gzipMiddleware(handler.ReadProse))
 	http.HandleFunc("/api/search", gzipMiddleware(handler.SearchVerses))
 	http.HandleFunc("/api/veda/read", gzipMiddleware(handler.ReadVedas))
 	http.HandleFunc("/api/veda/search", gzipMiddleware(handler.SearchVedas))
