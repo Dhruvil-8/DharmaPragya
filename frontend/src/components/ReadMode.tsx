@@ -172,6 +172,28 @@ export default function ReadMode({
   const [visibleCount, setVisibleCount] = useState<number>(25);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
+  // 2-Tab Chapter Reader for prose/chapter-wise epics & Puranas (Sanskrit-first default)
+  const [readerTab, setReaderTab] = useState<'sanskrit' | 'prose'>('sanskrit');
+  const PROSE_PD_SOURCES: Record<string, { translator: string; note: string }> = {
+    Mahabharata: {
+      translator: 'K.M. Ganguli (1883–1896, Public Domain)',
+      note: 'Ganguli uses per-Parva section numbering while the Sanskrit DB uses continuous BORI numbering (1–1995). Search this chapter inside Ask AI to jump straight to relevant prose passages.',
+    },
+    'Valmiki Ramayana': {
+      translator: 'Ralph T.H. Griffith (1870–1874, Public Domain)',
+      note: 'Griffith translates Valmiki Ramayana in English poetic prose sections (not 1:1 verse-aligned with the Sanskrit critical edition). Use Ask AI to query any episode or teaching directly.',
+    },
+    'Devi Bhagavata Purana': {
+      translator: 'Swami Vijnanananda (1921–1923, Public Domain)',
+      note: 'Section-level public-domain English translation linked by chapter number (not 1:1 verse-aligned). Use Ask AI for instant semantic search across all 12 Skandhas.',
+    },
+    'Garuda Purana': {
+      translator: 'Ernest Wood & S.V. Subrahmanyam (1911, Public Domain)',
+      note: 'Section-level public-domain English translation (not 1:1 verse-aligned). Use Ask AI for semantic search across the Garuda Purana.',
+    },
+  };
+  const proseMeta = currentSource ? PROSE_PD_SOURCES[currentSource] : undefined;
+
   // React Query client for cached, deduplicated navigation across chapters & Vedas
   const queryClient = useQueryClient();
 
@@ -1609,6 +1631,71 @@ export default function ReadMode({
           ) : (
             /* Continuous Book View for Scriptures with Progressive Lazy Batching */
             <div className="space-y-6">
+              {/* 2-Tab Chapter Reader for Epics & Puranas (Sanskrit-First Default) */}
+              {proseMeta && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-cream-300 dark:border-amber-500/20">
+                  <div className="inline-flex rounded-xl bg-cream-200/80 dark:bg-slate-900 p-1 border border-cream-400/60 dark:border-amber-500/20">
+                    <button
+                      type="button"
+                      onClick={() => setReaderTab('sanskrit')}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        readerTab === 'sanskrit'
+                          ? 'bg-white dark:bg-slate-800 text-saffron-900 dark:text-amber-300 shadow-xs'
+                          : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      Sanskrit Verses
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReaderTab('prose')}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        readerTab === 'prose'
+                          ? 'bg-white dark:bg-slate-800 text-saffron-900 dark:text-amber-300 shadow-xs'
+                          : 'text-stone-600 dark:text-slate-400 hover:text-stone-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      English Prose (PD)
+                    </button>
+                  </div>
+                  <span className="text-[11px] font-medium text-stone-500 dark:text-slate-400">
+                    Section-level public-domain translation · not 1:1 verse-aligned
+                  </span>
+                </div>
+              )}
+
+              {proseMeta && readerTab === 'prose' ? (
+                <div className="p-6 rounded-2xl bg-amber-50/60 dark:bg-slate-900/80 border border-amber-200/80 dark:border-amber-500/25 space-y-3">
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-400">
+                    Public-Domain English Prose · {currentSource}
+                  </div>
+                  <p className="text-sm font-semibold text-stone-800 dark:text-slate-200">
+                    Translator: {proseMeta.translator}
+                  </p>
+                  <p className="text-sm leading-relaxed text-stone-700 dark:text-slate-300">
+                    {proseMeta.note}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setReaderTab('sanskrit')}
+                      className="px-4 py-2 rounded-xl bg-white dark:bg-slate-800 border border-cream-400 dark:border-amber-500/30 text-xs font-bold text-stone-800 dark:text-slate-200 hover:bg-cream-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                    >
+                      ← Back to Sanskrit Verses
+                    </button>
+                    {onAskAboutVerse && chapterData[0] && (
+                      <button
+                        type="button"
+                        onClick={() => onAskAboutVerse(chapterData[0])}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-saffron-500 to-terracotta-600 text-white text-xs font-bold shadow-xs hover:opacity-95 transition-opacity cursor-pointer"
+                      >
+                        Search in Ask AI →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
               {chapterData.slice(0, visibleCount).map((verse, idx) => (
                 <div key={verse.id} id={`verse-anchor-${verse.verse_number}`} className="scroll-mt-36">
                   <VerseBlock 
@@ -1624,6 +1711,8 @@ export default function ReadMode({
                   />
                 </div>
               ))}
+                </>
+              )}
 
               {/* Progressive Lazy Sentinel */}
               {visibleCount < chapterData.length && (

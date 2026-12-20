@@ -48,14 +48,20 @@ func SanitizeText(s string) string {
 	s = aqKeyRegex.ReplaceAllString(s, "[REDACTED]")
 
 	// Explicitly redact known environment keys if present
-	if k := os.Getenv("GEMINI_API_KEY"); len(k) >= 5 {
-		s = strings.ReplaceAll(s, k, "[REDACTED]")
-	}
-	if k := os.Getenv("GOOGLE_API_KEY"); len(k) >= 5 {
-		s = strings.ReplaceAll(s, k, "[REDACTED]")
-	}
-	if sec := os.Getenv("FRONTEND_SECRET"); len(sec) >= 5 {
-		s = strings.ReplaceAll(s, sec, "[REDACTED]")
+	for _, envName := range []string{
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"FRONTEND_SECRET",
+		"FALLBACK_API_KEY",
+		"OPENAI_API_KEY",
+		"GROQ_API_KEY",
+		"GROK_API",
+		"OPENROUTER_API_KEY",
+		"OPENROUTER_API",
+	} {
+		if k := os.Getenv(envName); len(k) >= 5 {
+			s = strings.ReplaceAll(s, k, "[REDACTED]")
+		}
 	}
 	return s
 }
@@ -143,9 +149,10 @@ func clientIP(r *http.Request) string {
 }
 
 type Handler struct {
-	db          *storage.Storage
-	genaiClient *genai.Client
-	askLimiter  *ipRateLimiter
+	db               *storage.Storage
+	genaiClient      *genai.Client
+	askLimiter       *ipRateLimiter
+	globalAskLimiter *ipRateLimiter
 }
 
 func NewHandler(db *storage.Storage) *Handler {
@@ -164,10 +171,25 @@ func NewHandler(db *storage.Storage) *Handler {
 			}
 		}
 	}
+	// Global daily cap on AI questions (all IPs combined). Protects the
+	// provider API key/quota from distributed or scripted abuse even when
+	// requests arrive through the legitimate frontend. ASK_DAILY_LIMIT=0
+	// disables it; default 1500/day.
+	dailyLimit := 1500
+	if v := strings.TrimSpace(os.Getenv("ASK_DAILY_LIMIT")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			dailyLimit = n
+		}
+	}
+	var globalLimiter *ipRateLimiter
+	if dailyLimit > 0 {
+		globalLimiter = newIPRateLimiter(dailyLimit, 24*time.Hour)
+	}
 	return &Handler{
-		db:          db,
-		genaiClient: client,
-		askLimiter:  newIPRateLimiter(15, time.Minute),
+		db:               db,
+		genaiClient:      client,
+		askLimiter:       newIPRateLimiter(15, time.Minute),
+		globalAskLimiter: globalLimiter,
 	}
 }
 
@@ -217,7 +239,10 @@ func isOriginAllowed(origin string, allowedOrigins string) bool {
 func validateToken(r *http.Request) bool {
 	expected := os.Getenv("FRONTEND_SECRET")
 	if expected == "" {
-		return true
+		// Fail closed: a deployed backend without FRONTEND_SECRET must not be
+		// openly accessible to the internet. Local development can explicitly
+		// opt in with ALLOW_NO_TOKEN=true.
+		return os.Getenv("ALLOW_NO_TOKEN") == "true"
 	}
 	token := r.Header.Get("X-App-Token")
 	if len(token) != len(expected) {
@@ -472,6 +497,10 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Rate limit exceeded. Please wait a moment before asking again.", http.StatusTooManyRequests)
 		return
 	}
+	if h.globalAskLimiter != nil && !h.globalAskLimiter.allow("global") {
+		http.Error(w, "Daily AI question limit reached. Please try again tomorrow.", http.StatusTooManyRequests)
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req AskRequest
@@ -537,7 +566,34 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 	if apiKey == "" {
 		apiKey = os.Getenv("GOOGLE_API_KEY")
 	}
-	if apiKey == "" {
+	if apiKey == "" && !fallbackConfigured() {
+		// Graceful zero-AI-key fallback: pure-Go vector search over pre-embedded corpus_v3_pd
+		if ragIdx := getRAGIndex(); ragIdx != nil {
+			ragCtx, ragCancel := context.WithTimeout(r.Context(), 25*time.Second)
+			qvec, embErr := embedQueryViaHTTP(ragCtx, req.Question)
+			ragCancel()
+			if embErr == nil {
+				res := ragIdx.search(qvec, req.Question, req.SourceFilter, 8, 0.45)
+				md := formatRAGOnlyMarkdown(res)
+				if isStreaming {
+					sendSSE("status", map[string]string{
+						"status":  "rag_only",
+						"message": "AI service unavailable — showing passages retrieved directly from scripture (public-domain RAG).",
+					})
+					sendSSE("chunk", map[string]string{"text": md})
+					sendSSE("done", map[string]string{"status": "completed"})
+				} else {
+					json.NewEncoder(w).Encode(map[string]any{
+						"answer":       md,
+						"mode":         "rag_only",
+						"notice":       "AI service unavailable — showing passages retrieved directly from scripture (public-domain RAG).",
+						"out_of_scope": res.OutOfScope,
+						"top1_score":   res.Top1Score,
+					})
+				}
+				return
+			}
+		}
 		if isStreaming {
 			sendSSE("error", map[string]string{"error": "AI service not configured"})
 		} else {
@@ -551,7 +607,7 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 
 	client := h.genaiClient
 	var localClient *genai.Client
-	if client == nil {
+	if client == nil && apiKey != "" {
 		var err error
 		localClient, err = genai.NewClient(ctx, option.WithAPIKey(apiKey))
 		if err != nil {
@@ -573,71 +629,70 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 	if modelName == "" {
 		modelName = "gemini-2.5-flash"
 	}
-	model := client.GenerativeModel(modelName)
+	routerSystem := "You are an expert Sanatan Dharma scripture scholar, philologist, and router. " +
+		"Your job is to analyze questions, extract canonical Sanskrit roots and English concepts, and route to authoritative verses."
 
-	// Set persona as native system instructions
-	model.SystemInstruction = &genai.Content{
-		Parts: []genai.Part{
-			genai.Text("You are an expert Sanatan Dharma scripture scholar, philologist, and router. " +
-				"Your job is to analyze questions, extract canonical Sanskrit roots and English concepts, and route to authoritative verses."),
-		},
-	}
+	var model *genai.GenerativeModel
+	if client != nil {
+		model = client.GenerativeModel(modelName)
+		model.SystemInstruction = &genai.Content{Parts: []genai.Part{genai.Text(routerSystem)}}
 
-	// Enforce Structured JSON Schema for the router output
-	model.ResponseMIMEType = "application/json"
-	model.ResponseSchema = &genai.Schema{
-		Type: genai.TypeObject,
-		Properties: map[string]*genai.Schema{
-			"reasoning": {
-				Type:        genai.TypeString,
-				Description: "Step-by-step pre-retrieval reasoning: Identify the core philosophical themes, doctrinal concepts, and key Sanskrit terms in the user's question.",
-			},
-			"intent": {
-				Type:        genai.TypeString,
-				Description: "Classify the user's intent as one of: 'verse_breakdown' (asking to explain a specific verse, shloka, or Sanskrit grammar), 'practical_life' (seeking guidance for daily life, stress, anger, duty, relationships), 'quick_definition' (asking what a term or concept means), or 'deep_philosophy' (asking for comparative doctrine, metaphysics, or commentary analysis).",
-			},
-			"is_on_topic": {
-				Type:        genai.TypeBoolean,
-				Description: "True if the question is related to Sanatan Dharma, spiritual life, philosophy, dharma, or scriptures; false otherwise.",
-			},
-			"sanskrit_keywords": {
-				Type:        genai.TypeArray,
-				Description: "3 to 6 canonical Sanskrit roots or words in Devanagari script (e.g. काम, क्रोध, चित्तवृत्ति, अभ्यास, वैराग्य, निष्काम, धर्म, मोक्ष, साक्षी).",
-				Items: &genai.Schema{
-					Type: genai.TypeString,
+		// Enforce Structured JSON Schema for the router output
+		model.ResponseMIMEType = "application/json"
+		model.ResponseSchema = &genai.Schema{
+			Type: genai.TypeObject,
+			Properties: map[string]*genai.Schema{
+				"reasoning": {
+					Type:        genai.TypeString,
+					Description: "Step-by-step pre-retrieval reasoning: Identify the core philosophical themes, doctrinal concepts, and key Sanskrit terms in the user's question.",
 				},
-			},
-			"english_keywords": {
-				Type:        genai.TypeArray,
-				Description: "3 to 6 key English conceptual search words or translation phrases (e.g. anger, desire, mind control, detachment, selfless duty, witness).",
-				Items: &genai.Schema{
-					Type: genai.TypeString,
+				"intent": {
+					Type:        genai.TypeString,
+					Description: "Classify the user's intent as one of: 'verse_breakdown' (asking to explain a specific verse, shloka, or Sanskrit grammar), 'practical_life' (seeking guidance for daily life, stress, anger, duty, relationships), 'quick_definition' (asking what a term or concept means), or 'deep_philosophy' (asking for comparative doctrine, metaphysics, or commentary analysis).",
 				},
-			},
-			"verses": {
-				Type:        genai.TypeArray,
-				Description: "Optional list of high-confidence candidate coordinates if you know the exact chapter and verse.",
-				Items: &genai.Schema{
-					Type: genai.TypeObject,
-					Properties: map[string]*genai.Schema{
-						"source": {
-							Type:        genai.TypeString,
-							Description: "The exact scripture source name from the full corpus: 'Bhagavad Gita', 'Ashtavakra Gita', 'Avadhuta Gita', 'Devi Mahatmyam', 'Patanjali Yoga Sutras', 'Mahabharata', 'Valmiki Ramayana', 'Rigveda', 'Yajur Veda', 'Samaveda', 'Atharva Veda', any Mahapurana ('Bhagavata Purana', 'Shiva Purana', 'Devi Bhagavata Purana', 'Garuda Purana', 'Brahma Purana', 'Harivamsha Purana'), or ANY of the 108 Canonical Upanishads (e.g., 'Isha Upanishad', 'Katha Upanishad', 'Kaivalya Upanishad', 'Mandukya Upanishad', 'Chandogya Upanishad', etc.).",
-						},
-						"chapter": {
-							Type:        genai.TypeInteger,
-							Description: "The chapter number based on the specific mapping scheme.",
-						},
-						"verse": {
-							Type:        genai.TypeInteger,
-							Description: "The verse number.",
-						},
+				"is_on_topic": {
+					Type:        genai.TypeBoolean,
+					Description: "True if the question is related to Sanatan Dharma, spiritual life, philosophy, dharma, or scriptures; false otherwise.",
+				},
+				"sanskrit_keywords": {
+					Type:        genai.TypeArray,
+					Description: "3 to 6 canonical Sanskrit roots or words in Devanagari script (e.g. काम, क्रोध, चित्तवृत्ति, अभ्यास, वैराग्य, निष्काम, धर्म, मोक्ष, साक्षी).",
+					Items: &genai.Schema{
+						Type: genai.TypeString,
 					},
-					Required: []string{"source", "chapter", "verse"},
+				},
+				"english_keywords": {
+					Type:        genai.TypeArray,
+					Description: "3 to 6 key English conceptual search words or translation phrases (e.g. anger, desire, mind control, detachment, selfless duty, witness).",
+					Items: &genai.Schema{
+						Type: genai.TypeString,
+					},
+				},
+				"verses": {
+					Type:        genai.TypeArray,
+					Description: "Optional list of high-confidence candidate coordinates if you know the exact chapter and verse.",
+					Items: &genai.Schema{
+						Type: genai.TypeObject,
+						Properties: map[string]*genai.Schema{
+							"source": {
+								Type:        genai.TypeString,
+								Description: "The exact scripture source name from the full corpus: 'Bhagavad Gita', 'Ashtavakra Gita', 'Avadhuta Gita', 'Devi Mahatmyam', 'Patanjali Yoga Sutras', 'Mahabharata', 'Valmiki Ramayana', 'Rigveda', 'Yajur Veda', 'Samaveda', 'Atharva Veda', any Mahapurana ('Bhagavata Purana', 'Shiva Purana', 'Devi Bhagavata Purana', 'Garuda Purana', 'Brahma Purana', 'Harivamsha Purana'), or ANY of the 108 Canonical Upanishads (e.g., 'Isha Upanishad', 'Katha Upanishad', 'Kaivalya Upanishad', 'Mandukya Upanishad', 'Chandogya Upanishad', etc.).",
+							},
+							"chapter": {
+								Type:        genai.TypeInteger,
+								Description: "The chapter number based on the specific mapping scheme.",
+							},
+							"verse": {
+								Type:        genai.TypeInteger,
+								Description: "The verse number.",
+							},
+						},
+						Required: []string{"source", "chapter", "verse"},
+					},
 				},
 			},
-		},
-		Required: []string{"reasoning", "is_on_topic", "sanskrit_keywords", "english_keywords"},
+			Required: []string{"reasoning", "is_on_topic", "sanskrit_keywords", "english_keywords"},
+		}
 	}
 
 	// 1. Build Multi-Turn History Context for Router Prompt
@@ -687,39 +742,64 @@ MAPPING SCHEME FOR CHAPTER NUMBERS:
 - "Puranas" ("Shiva Purana", "Bhagavata Purana", "Garuda Purana", "Brahma Purana", "Devi Bhagavata Purana", "Harivamsha Purana"): Adhyayas / Chapters are numbered directly as indexed.
 - Upanishads: For all 108 Upanishads (e.g., "Isha Upanishad", "Katha Upanishad", "Kaivalya Upanishad", "Mandukya Upanishad", "Muktikopanishad", etc.), chapter is ALWAYS 1.`, historyContext.String(), req.Question, req.SourceFilter)
 
-	resp, err := model.GenerateContent(ctx, genai.Text(prompt))
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || strings.Contains(err.Error(), "context canceled") {
+	var routerText string
+	routerUsedFallback := false
+	tryRouterFallback := func() bool {
+		if !fallbackConfigured() {
+			return false
+		}
+		fbText, fbErr := fallbackChatAny(ctx, routerSystem, prompt+"\n\n"+fallbackRouterInstruction)
+		if fbErr != nil {
+			if os.Getenv("DEBUG") == "true" {
+				log.Printf("Fallback router error: %v", SanitizeError(fbErr))
+			}
+			return false
+		}
+		routerText = fbText
+		routerUsedFallback = true
+		return true
+	}
+	failRouter := func(renderErr string) {
+		if isStreaming {
+			sendSSE("error", map[string]string{"error": renderErr})
+		} else {
+			http.Error(w, renderErr, http.StatusInternalServerError)
+		}
+	}
+	if client == nil || model == nil {
+		if !tryRouterFallback() {
+			failRouter("Unable to process question at this time. Please try again.")
 			return
 		}
-		if os.Getenv("DEBUG") == "true" {
-			log.Printf("Router generation error: %v", SanitizeError(err))
-		}
-		if isStreaming {
-			sendSSE("error", map[string]string{"error": "Unable to process question at this time. Please try again."})
+	} else {
+		resp, err := model.GenerateContent(ctx, genai.Text(prompt))
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || strings.Contains(err.Error(), "context canceled") {
+				return
+			}
+			if os.Getenv("DEBUG") == "true" {
+				log.Printf("Router generation error: %v", SanitizeError(err))
+			}
+			if !tryRouterFallback() {
+				failRouter("Unable to process question at this time. Please try again.")
+				return
+			}
+		} else if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
+			if !tryRouterFallback() {
+				failRouter("Failed to route: Empty AI candidate response")
+				return
+			}
 		} else {
-			http.Error(w, "Unable to process question at this time. Please try again.", http.StatusInternalServerError)
+			routerText = fmt.Sprintf("%v", resp.Candidates[0].Content.Parts[0])
 		}
-		return
 	}
-
-	if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
-		if isStreaming {
-			sendSSE("error", map[string]string{"error": "Failed to route: Empty AI candidate response"})
-		} else {
-			http.Error(w, "Failed to route: Empty AI candidate response", http.StatusInternalServerError)
-		}
-		return
-	}
-
-	routerText := fmt.Sprintf("%v", resp.Candidates[0].Content.Parts[0])
 	routerText = strings.TrimPrefix(routerText, "```json")
 	routerText = strings.TrimPrefix(routerText, "```")
 	routerText = strings.TrimSuffix(routerText, "```")
 	routerText = strings.TrimSpace(routerText)
 
 	var payload RouterPayload
-	err = json.Unmarshal([]byte(routerText), &payload)
+	err := json.Unmarshal([]byte(routerText), &payload)
 	if err != nil {
 		if os.Getenv("DEBUG") == "true" {
 			log.Printf("Router JSON parse error: %v, text: %s", SanitizeError(err), SanitizeText(routerText))
@@ -1100,12 +1180,26 @@ Sacred Verse Context (verse text, word-by-word meanings, lexicon roots, and comm
 `, req.Question, intentInstruction, contextBuilder.String(), langInstruction))
 
 	if isStreaming {
+		if routerUsedFallback && fallbackConfigured() {
+			_, fbErr := fallbackChatStreamAny(ctx, systemInstructionText, synthPrompt.String(), func(txt string) {
+				sendSSE("chunk", map[string]string{"text": txt})
+			})
+			if fbErr != nil && !errors.Is(fbErr, context.Canceled) && !strings.Contains(fbErr.Error(), "context canceled") {
+				if os.Getenv("DEBUG") == "true" {
+					log.Printf("Fallback synthesis streaming error: %v", SanitizeError(fbErr))
+				}
+				sendSSE("error", map[string]string{"error": "AI response synthesis interrupted. Please try again."})
+			}
+			sendSSE("done", map[string]string{"status": "completed"})
+			return
+		}
 		// Streaming mode: Generate markdown stream directly
 		synthModel := client.GenerativeModel(modelName)
 		synthModel.SystemInstruction = &genai.Content{
 			Parts: []genai.Part{genai.Text(systemInstructionText)},
 		}
 		iter := synthModel.GenerateContentStream(ctx, genai.Text(synthPrompt.String()))
+		sentAnyChunk := false
 		for {
 			chunkResp, err := iter.Next()
 			if err == iterator.Done || err == io.EOF {
@@ -1121,6 +1215,14 @@ Sacred Verse Context (verse text, word-by-word meanings, lexicon roots, and comm
 				if os.Getenv("DEBUG") == "true" {
 					log.Printf("Synthesis streaming error: %v", SanitizeError(err))
 				}
+				if !sentAnyChunk && fallbackConfigured() {
+					if _, fbErr := fallbackChatStreamAny(ctx, systemInstructionText, synthPrompt.String(), func(txt string) {
+						sendSSE("chunk", map[string]string{"text": txt})
+					}); fbErr == nil {
+						sendSSE("done", map[string]string{"status": "completed"})
+						return
+					}
+				}
 				sendSSE("error", map[string]string{"error": "AI response synthesis interrupted. Please try again."})
 				break
 			}
@@ -1129,6 +1231,7 @@ Sacred Verse Context (verse text, word-by-word meanings, lexicon roots, and comm
 					for _, part := range cand.Content.Parts {
 						txt := fmt.Sprintf("%v", part)
 						if txt != "" {
+							sentAnyChunk = true
 							sendSSE("chunk", map[string]string{"text": txt})
 						}
 					}
@@ -1139,48 +1242,77 @@ Sacred Verse Context (verse text, word-by-word meanings, lexicon roots, and comm
 		return
 	}
 
-	// Non-streaming fallback: Structured JSON schema verification
-	synthModel := client.GenerativeModel(modelName)
-	synthModel.SystemInstruction = &genai.Content{
-		Parts: []genai.Part{genai.Text(systemInstructionText)},
+	// Non-streaming synthesis: Structured JSON {answer, verified_citation_indices}
+	var synthText string
+	synthViaFallback := func() (string, error) {
+		return fallbackChatAny(ctx, systemInstructionText, synthPrompt.String()+"\n\n"+fallbackSynthInstruction)
 	}
-	synthModel.ResponseMIMEType = "application/json"
-	synthModel.ResponseSchema = &genai.Schema{
-		Type: genai.TypeObject,
-		Properties: map[string]*genai.Schema{
-			"answer": {
-				Type:        genai.TypeString,
-				Description: "A natural, conversational markdown response whose length dynamically matches the question complexity (short for facts, medium for practical guidance, detailed for deep philosophy).",
-			},
-			"verified_citation_indices": {
-				Type:        genai.TypeArray,
-				Description: "The 0-indexed list of indices of the retrieved verses that were confirmed to be correct and relevant. Exclude any index that was irrelevant or off-topic.",
-				Items: &genai.Schema{
-					Type: genai.TypeInteger,
-				},
-			},
-		},
-		Required: []string{"answer", "verified_citation_indices"},
-	}
-
-	synthResp, err := synthModel.GenerateContent(ctx, genai.Text(synthPrompt.String()))
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || strings.Contains(err.Error(), "context canceled") {
+	if routerUsedFallback {
+		var fbText string
+		fbText, err = synthViaFallback()
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || strings.Contains(err.Error(), "context canceled") {
+				return
+			}
+			if os.Getenv("DEBUG") == "true" {
+				log.Printf("Fallback synthesis error: %v", SanitizeError(err))
+			}
+			http.Error(w, "Unable to generate response at this time. Please try again.", http.StatusInternalServerError)
 			return
 		}
-		if os.Getenv("DEBUG") == "true" {
-			log.Printf("Synthesis generation error: %v", SanitizeError(err))
+		synthText = fbText
+	} else {
+		synthModel := client.GenerativeModel(modelName)
+		synthModel.SystemInstruction = &genai.Content{
+			Parts: []genai.Part{genai.Text(systemInstructionText)},
 		}
-		http.Error(w, "Unable to generate response at this time. Please try again.", http.StatusInternalServerError)
-		return
-	}
+		synthModel.ResponseMIMEType = "application/json"
+		synthModel.ResponseSchema = &genai.Schema{
+			Type: genai.TypeObject,
+			Properties: map[string]*genai.Schema{
+				"answer": {
+					Type:        genai.TypeString,
+					Description: "A natural, conversational markdown response whose length dynamically matches the question complexity (short for facts, medium for practical guidance, detailed for deep philosophy).",
+				},
+				"verified_citation_indices": {
+					Type:        genai.TypeArray,
+					Description: "The 0-indexed list of indices of the retrieved verses that were confirmed to be correct and relevant. Exclude any index that was irrelevant or off-topic.",
+					Items: &genai.Schema{
+						Type: genai.TypeInteger,
+					},
+				},
+			},
+			Required: []string{"answer", "verified_citation_indices"},
+		}
 
-	if len(synthResp.Candidates) == 0 || synthResp.Candidates[0].Content == nil || len(synthResp.Candidates[0].Content.Parts) == 0 {
-		http.Error(w, "Failed to synthesize: Empty AI candidate response", http.StatusInternalServerError)
-		return
+		var synthResp *genai.GenerateContentResponse
+		synthResp, err = synthModel.GenerateContent(ctx, genai.Text(synthPrompt.String()))
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || strings.Contains(err.Error(), "context canceled") {
+				return
+			}
+			if os.Getenv("DEBUG") == "true" {
+				log.Printf("Synthesis generation error: %v", SanitizeError(err))
+			}
+			var fbText string
+			fbText, err = synthViaFallback()
+			if err != nil {
+				http.Error(w, "Unable to generate response at this time. Please try again.", http.StatusInternalServerError)
+				return
+			}
+			synthText = fbText
+		} else if len(synthResp.Candidates) == 0 || synthResp.Candidates[0].Content == nil || len(synthResp.Candidates[0].Content.Parts) == 0 {
+			var fbText string
+			fbText, err = synthViaFallback()
+			if err != nil {
+				http.Error(w, "Failed to synthesize: Empty AI candidate response", http.StatusInternalServerError)
+				return
+			}
+			synthText = fbText
+		} else {
+			synthText = fmt.Sprintf("%v", synthResp.Candidates[0].Content.Parts[0])
+		}
 	}
-
-	synthText := fmt.Sprintf("%v", synthResp.Candidates[0].Content.Parts[0])
 	synthText = strings.TrimPrefix(synthText, "```json")
 	synthText = strings.TrimPrefix(synthText, "```")
 	synthText = strings.TrimSuffix(synthText, "```")

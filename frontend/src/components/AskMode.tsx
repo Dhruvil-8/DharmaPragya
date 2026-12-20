@@ -431,10 +431,15 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
               const parsed = JSON.parse(dataStr);
 
               if (eventType === 'status') {
+                const isRagOnly = parsed.status === 'rag_only';
                 setMessages(prev =>
                   prev.map(msg =>
                     msg.id === assistantMessageId
-                      ? { ...msg, statusMessage: parsed.message || parsed.status }
+                      ? {
+                          ...msg,
+                          statusMessage: parsed.message || parsed.status,
+                          ...(isRagOnly ? { notice: parsed.message || 'AI service unavailable — showing passages retrieved directly from scripture (public-domain RAG).' } : {}),
+                        }
                       : msg
                   )
                 );
@@ -575,13 +580,13 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
 
               <optgroup label="The Mahapuranas & Stotras (पुराण एवं माहात्म्य)" className="dark:bg-slate-900 font-bold">
                 <option value="Puranas" className="dark:bg-slate-900">All Puranas (महापुराण)</option>
-                <option value="Bhagavata Purana" className="dark:bg-slate-900">Bhagavata Purana (Srimad Bhagavatam)</option>
-                <option value="Shiva Purana" className="dark:bg-slate-900">Shiva Purana</option>
+                <option value="Bhagavata Purana" className="dark:bg-slate-900">Bhagavata Purana (Keyword only)</option>
+                <option value="Shiva Purana" className="dark:bg-slate-900">Shiva Purana (Keyword only)</option>
                 <option value="Devi Bhagavata Purana" className="dark:bg-slate-900">Devi Bhagavata Purana</option>
-                <option value="Devi Mahatmyam" className="dark:bg-slate-900">Devi Mahatmyam (Durga Saptashati)</option>
+                <option value="Devi Mahatmyam" className="dark:bg-slate-900">Devi Mahatmyam (Keyword only)</option>
                 <option value="Garuda Purana" className="dark:bg-slate-900">Garuda Purana</option>
-                <option value="Brahma Purana" className="dark:bg-slate-900">Brahma Purana</option>
-                <option value="Harivamsha Purana" className="dark:bg-slate-900">Harivamsha Purana</option>
+                <option value="Brahma Purana" className="dark:bg-slate-900">Brahma Purana (Keyword only)</option>
+                <option value="Harivamsha Purana" className="dark:bg-slate-900">Harivamsha Purana (Keyword only)</option>
               </optgroup>
 
               <optgroup label="Foundational Epics (इतिहास)" className="dark:bg-slate-900 font-bold">
@@ -709,6 +714,16 @@ export default function AskMode({ apiBaseUrl, initialPrompt, onSelectVerse }: As
                       </button>
                     )}
                   </div>
+
+                  {/* Persistent Amber Notice Pill for Direct RAG Mode */}
+                  {msg.notice && (
+                    <div className="flex items-start gap-2 py-2 px-3 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-300/80 dark:border-amber-500/40 text-xs font-medium text-amber-900 dark:text-amber-200">
+                      <Scroll className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        <strong className="font-bold">Direct Scripture (RAG):</strong> {msg.notice}
+                      </span>
+                    </div>
+                  )}
 
                   {/* Status indicator during pre-retrieval routing */}
                   {msg.statusMessage && (

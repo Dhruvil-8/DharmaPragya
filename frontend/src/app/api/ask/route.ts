@@ -47,7 +47,21 @@ function isAllowedBrowserOrigin(req: Request): boolean {
   if (origin) {
     try {
       const originHost = new URL(origin).host.toLowerCase();
-      return originHost === host || originHost.endsWith('.vercel.app');
+      if (originHost === host) return true;
+      // Explicitly allowlisted extra origins (comma-separated hosts or URLs
+      // in ALLOWED_ORIGINS). NOTE: do NOT blanket-allow *.vercel.app here —
+      // anyone can deploy their own Vercel app and impersonate that origin.
+      const allowed = (process.env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      return allowed.some((a) => {
+        try {
+          return new URL(a.includes('://') ? a : `https://${a}`).host.toLowerCase() === originHost;
+        } catch {
+          return a === originHost;
+        }
+      });
     } catch {
       return false;
     }
@@ -65,7 +79,16 @@ function isAllowedBrowserOrigin(req: Request): boolean {
 
 async function verifyTurnstile(token: unknown, ip: string): Promise<boolean> {
   const secret = process.env.TURNSTILE_SECRET_KEY;
-  if (!secret) return true;
+  if (!secret) {
+    // Fail closed in production: without a Turnstile secret key this public
+    // endpoint is scriptable by bots and burns the AI provider quota/key.
+    // Set TURNSTILE_SECRET_KEY (+ NEXT_PUBLIC_TURNSTILE_SITE_KEY) in Vercel.
+    // Local dev and the explicit ALLOW_ASK_WITHOUT_TURNSTILE=true opt-out
+    // remain allowed.
+    return (
+      process.env.NODE_ENV !== 'production' || process.env.ALLOW_ASK_WITHOUT_TURNSTILE === 'true'
+    );
+  }
   if (typeof token !== 'string' || !token) return false;
   try {
     const form = new URLSearchParams();
@@ -112,7 +135,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const isStreamRequested = forwardBody.stream === true || req.headers.get('accept')?.includes('text/event-stream');
+    const isStreamRequested =
+      forwardBody.stream === true || req.headers.get('accept')?.includes('text/event-stream');
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -120,7 +144,7 @@ export async function POST(req: Request) {
     };
 
     if (isStreamRequested) {
-      headers['Accept'] = 'text/event-stream';
+      headers.Accept = 'text/event-stream';
       forwardBody.stream = true;
     }
 
@@ -139,7 +163,13 @@ export async function POST(req: Request) {
           safeMessage = parsed.error;
         }
       } catch {
-        if (errorText && errorText.length < 120 && !errorText.includes('key=') && !errorText.includes('AIza') && !errorText.includes('AQ.')) {
+        if (
+          errorText &&
+          errorText.length < 120 &&
+          !errorText.includes('key=') &&
+          !errorText.includes('AIza') &&
+          !errorText.includes('AQ.')
+        ) {
           safeMessage = errorText.trim();
         }
       }
@@ -152,7 +182,7 @@ export async function POST(req: Request) {
         headers: {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache, no-transform',
-          'Connection': 'keep-alive',
+          Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
         },
       });
@@ -164,4 +194,3 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Failed to connect to AI service' }, { status: 500 });
   }
 }
-

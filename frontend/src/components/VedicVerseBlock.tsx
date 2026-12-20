@@ -115,6 +115,24 @@ function VedicVerseBlock({
     return null;
   }, [mantra.bhashyas]);
 
+  // Primary subject heading (mantra_vishaya) from vedas.db bhashyas
+  const primaryVishaya = useMemo(() => {
+    if (!mantra.bhashyas || mantra.bhashyas.length === 0) return null;
+    const hi = mantra.bhashyas.find(
+      b => b.language?.toLowerCase() === 'hindi' && b.mantra_vishaya && b.mantra_vishaya.trim().length > 0
+    );
+    if (hi?.mantra_vishaya) {
+      return { text: hi.mantra_vishaya.trim(), lang: 'विषयः' };
+    }
+    const sk = mantra.bhashyas.find(
+      b => b.language?.toLowerCase() === 'sanskrit' && b.mantra_vishaya && b.mantra_vishaya.trim().length > 0
+    );
+    if (sk?.mantra_vishaya) {
+      return { text: sk.mantra_vishaya.trim(), lang: 'विषयः' };
+    }
+    return null;
+  }, [mantra.bhashyas]);
+
   // Active translation based on selected language with clear provenance
   const activeTranslation = useMemo(() => {
     if (selectedLanguage === 'english') {
@@ -352,6 +370,16 @@ function VedicVerseBlock({
       </div>
 
       {/* 2. Sacred Mantra Text Display */}
+      {primaryVishaya && (
+        <div className="mx-auto max-w-2xl px-3 py-1.5 rounded-xl bg-saffron-50/80 dark:bg-amber-950/30 border border-saffron-200/70 dark:border-amber-500/20 text-center">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-saffron-700 dark:text-amber-400 mr-1.5">
+            {primaryVishaya.lang}
+          </span>
+          <span className="text-xs font-medium text-stone-700 dark:text-amber-100/90 font-sanskrit">
+            {primaryVishaya.text}
+          </span>
+        </div>
+      )}
       <div className="py-2 text-center select-text space-y-2" onClick={handleDictClick}>
         {formatSanskritVerseLines(showSvara ? (mantra.sanskrit_svara || mantra.sanskrit_plain) : mantra.sanskrit_plain).map((line, idx) => (
           <p 

@@ -71,6 +71,18 @@ The scriptures, Vedic Samhitas, and lexicons are stored across unified SQLite da
 - **The Mahapuranas & Upanishads**: Digitized, encoded, and structured from [Sanskrit Documents](https://sanskritdocuments.org).
 - **Patanjali Yoga Sutras**: Sourced from the [International Gita Society (IGS)](https://www.gita-society.com/wp-content/uploads/PDF/Patanjali-yogasutra.IGS.pdf).
 
+### Public-Domain Semantic RAG Corpus Sources (Ask AI Fallback / Hybrid Retrieval):
+The cleaned `scriptures.db` (`127` unique sources, `224,032` verses synced with FTS5) is complemented by a **33,529-unit semantic retrieval corpus** (`Qwen/Qwen3-Embedding-0.6B`, `float16`, section-level honest provenance for prose translations) built primarily from classic public-domain translations:
+- **Four Vedas (English):** Ralph T.H. Griffith — *Rigveda* (`10,552`), *White Yajurveda* (`1,947`), *Samaveda* (`1,770`), and *Hymns of the Atharvaveda* (`928` chunks) — public domain.
+- **Mahabharata (English Prose):** Kisari Mohan Ganguli (1883–1896, complete 18 Parvas, `10,029` section-anchored prose chunks) — public domain.
+- **Valmiki Ramayana (English):** Ralph T.H. Griffith (1870–1874, `1,762` prose chunks) — public domain.
+- **Vishnu Purana:** Horace Hayman Wilson (1840, `1,322` chunks, via [Sacred-Texts](https://www.sacred-texts.com/hin/)) — public domain.
+- **Garuda Purana:** Ernest Wood & S.V. Subrahmanyam (1911, `148` chunks, via [Sacred-Texts](https://www.sacred-texts.com/hin/)) — public domain.
+- **Devi Bhagavata Purana:** Swami Vijnanananda (1921–1923, `2,112` chunks) — public domain.
+- **Principal & Minor Upanishads:** Max Müller (*Sacred Books of the East* Vols. 1 & 15, 1879–1884, `939` chunks) and K. Narayanasvami Aiyar (*Thirty Minor Upanishads*, 1914, `416` chunks) — public domain.
+- **Darshana & Stotras:** Charles Johnston (*Yoga Sutras of Patanjali*, 1912, `123` chunks), Alladi Mahadeva Sastri (*Dakshinamurti Stotra*, 1920, `179` chunks), and S. Venkataramanan (*Select Works of Sri Shankaracharya*, 1921, `107` chunks) — public domain.
+- **Bhagavad Gita:** Shri Purohit Swami (`701` verses, public domain in India; verify target regions). *(Ashtavakra Gita and IGS Yoga Sutras are flagged separately for license review.)*
+
 ---
 
 ## Future Improvement Work

@@ -30,6 +30,7 @@ export interface ConversationalMessage {
   content: string;
   citations?: VerseData[];
   statusMessage?: string;
+  notice?: string;
   isStreaming?: boolean;
   isError?: boolean;
   timestamp: number;
