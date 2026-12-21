@@ -566,33 +566,45 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 	if apiKey == "" {
 		apiKey = os.Getenv("GOOGLE_API_KEY")
 	}
-	if apiKey == "" && !fallbackConfigured() {
-		// Graceful zero-AI-key fallback: pure-Go vector search over pre-embedded corpus_v3_pd
-		if ragIdx := getRAGIndex(); ragIdx != nil {
-			ragCtx, ragCancel := context.WithTimeout(r.Context(), 25*time.Second)
-			qvec, embErr := embedQueryViaHTTP(ragCtx, req.Question)
-			ragCancel()
-			if embErr == nil {
-				res := ragIdx.search(qvec, req.Question, req.SourceFilter, 8, 0.45)
-				md := formatRAGOnlyMarkdown(res)
-				if isStreaming {
-					sendSSE("status", map[string]string{
-						"status":  "rag_only",
-						"message": "AI service unavailable — showing passages retrieved directly from scripture (public-domain RAG).",
-					})
-					sendSSE("chunk", map[string]string{"text": md})
-					sendSSE("done", map[string]string{"status": "completed"})
-				} else {
-					json.NewEncoder(w).Encode(map[string]any{
-						"answer":       md,
-						"mode":         "rag_only",
-						"notice":       "AI service unavailable — showing passages retrieved directly from scripture (public-domain RAG).",
-						"out_of_scope": res.OutOfScope,
-						"top1_score":   res.Top1Score,
-					})
-				}
-				return
+	serveRAGOnly := func() bool {
+		ragIdx := getRAGIndex()
+		if ragIdx == nil {
+			return false
+		}
+		ragCtx, ragCancel := context.WithTimeout(r.Context(), 25*time.Second)
+		qvec, embErr := embedQueryViaHTTP(ragCtx, req.Question)
+		ragCancel()
+		if embErr != nil {
+			if os.Getenv("DEBUG") == "true" {
+				log.Printf("RAG embed fallback error: %v", SanitizeError(embErr))
 			}
+			return false
+		}
+		res := ragIdx.search(qvec, req.Question, req.SourceFilter, 8, 0.45)
+		md := formatRAGOnlyMarkdown(res)
+		notice := "AI service unavailable — showing passages retrieved directly from scripture (public-domain RAG)."
+		if isStreaming {
+			sendSSE("status", map[string]string{
+				"status":  "rag_only",
+				"message": notice,
+			})
+			sendSSE("chunk", map[string]string{"text": md})
+			sendSSE("done", map[string]string{"status": "completed"})
+		} else {
+			json.NewEncoder(w).Encode(map[string]any{
+				"answer":       md,
+				"mode":         "rag_only",
+				"notice":       notice,
+				"out_of_scope": res.OutOfScope,
+				"top1_score":   res.Top1Score,
+			})
+		}
+		return true
+	}
+
+	if apiKey == "" && !fallbackConfigured() {
+		if serveRAGOnly() {
+			return
 		}
 		if isStreaming {
 			sendSSE("error", map[string]string{"error": "AI service not configured"})
@@ -760,6 +772,9 @@ MAPPING SCHEME FOR CHAPTER NUMBERS:
 		return true
 	}
 	failRouter := func(renderErr string) {
+		if serveRAGOnly() {
+			return
+		}
 		if isStreaming {
 			sendSSE("error", map[string]string{"error": renderErr})
 		} else {

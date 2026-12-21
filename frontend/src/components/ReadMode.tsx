@@ -196,8 +196,9 @@ export default function ReadMode({
   const [proseTOC, setProseTOC] = useState<{ index: number; chapter: string; author: string; chunk_count: number }[]>([]);
   const [proseSectionIdx, setProseSectionIdx] = useState<number>(0);
   const [proseContent, setProseContent] = useState<{ chapter: string; author: string; paragraphs: string[]; total_sections: number } | null>(null);
-  const [proseLoading, setProseLoading] = useState<boolean>(false);
+  const [proseSectionLoading, setProseSectionLoading] = useState<boolean>(false);
   const [proseError, setProseError] = useState<string | null>(null);
+  const proseCacheRef = useRef<Record<string, { chapter: string; author: string; paragraphs: string[]; total_sections: number }>>({});
 
   // Reset prose state when source changes
   useEffect(() => {
@@ -207,12 +208,10 @@ export default function ReadMode({
     setProseError(null);
   }, [currentSource]);
 
-  // Fetch Table of Contents when user opens the English Prose (PD) tab
+  // Fetch Table of Contents once when user opens the English Prose (PD) tab
   useEffect(() => {
     if (!proseMeta || readerTab !== 'prose' || !currentSource || proseTOC.length > 0) return;
     let cancelled = false;
-    setProseLoading(true);
-    setProseError(null);
     fetch(`${apiBaseUrl}/api/prose?source=${encodeURIComponent(currentSource)}&list=1`)
       .then(r => {
         if (!r.ok) throw new Error('Could not load English prose index');
@@ -225,18 +224,23 @@ export default function ReadMode({
       })
       .catch(err => {
         if (!cancelled) setProseError(err.message || 'English prose unavailable');
-      })
-      .finally(() => {
-        if (!cancelled) setProseLoading(false);
       });
     return () => { cancelled = true; };
   }, [apiBaseUrl, currentSource, proseMeta, proseTOC.length, readerTab]);
 
-  // Fetch selected section's seamless prose paragraphs
+  // Fetch selected section's seamless prose paragraphs (cached + no blank flicker)
   useEffect(() => {
     if (!proseMeta || readerTab !== 'prose' || !currentSource) return;
+    const cacheKey = `${currentSource}::${proseSectionIdx}`;
+    const cached = proseCacheRef.current[cacheKey];
+    if (cached) {
+      setProseContent(cached);
+      setProseError(null);
+      setProseSectionLoading(false);
+      return;
+    }
     let cancelled = false;
-    setProseLoading(true);
+    setProseSectionLoading(true);
     setProseError(null);
     fetch(`${apiBaseUrl}/api/prose?source=${encodeURIComponent(currentSource)}&section=${proseSectionIdx}`)
       .then(r => {
@@ -245,19 +249,21 @@ export default function ReadMode({
       })
       .then(data => {
         if (!cancelled) {
-          setProseContent({
+          const item = {
             chapter: data.chapter || currentSource,
             author: data.author || proseMeta.translator,
             paragraphs: Array.isArray(data.paragraphs) ? data.paragraphs : [],
             total_sections: Number(data.total_sections || 0),
-          });
+          };
+          proseCacheRef.current[cacheKey] = item;
+          setProseContent(item);
         }
       })
       .catch(err => {
         if (!cancelled) setProseError(err.message || 'English prose unavailable');
       })
       .finally(() => {
-        if (!cancelled) setProseLoading(false);
+        if (!cancelled) setProseSectionLoading(false);
       });
     return () => { cancelled = true; };
   }, [apiBaseUrl, currentSource, proseMeta, proseSectionIdx, readerTab]);
@@ -1787,19 +1793,19 @@ export default function ReadMode({
                     </p>
                   </div>
 
-                  {/* Seamless Scroll Book Body (continuous prose paragraphs, not verse cards) */}
-                  <div className="px-6 py-7 sm:px-10 sm:py-9 font-serif text-[15px] sm:text-base leading-[1.9] text-stone-800 dark:text-slate-200 space-y-5">
-                    {proseLoading && (
-                      <div className="py-10 text-center text-sm font-sans text-stone-500 dark:text-slate-400 animate-pulse">
+                  {/* Seamless Scroll Book Body (continuous prose paragraphs, keeps content visible during load) */}
+                  <div className={`px-6 py-7 sm:px-10 sm:py-9 font-serif text-[15px] sm:text-base leading-[1.9] text-stone-800 dark:text-slate-200 space-y-5 transition-opacity duration-150 ${proseSectionLoading && proseContent ? 'opacity-60' : 'opacity-100'}`}>
+                    {proseSectionLoading && !proseContent && (
+                      <div className="py-10 text-center text-sm font-sans text-stone-500 dark:text-slate-400">
                         Loading English prose section…
                       </div>
                     )}
-                    {!proseLoading && proseError && (
+                    {proseError && (
                       <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-500/30 text-xs font-sans text-amber-900 dark:text-amber-200">
                         {proseError}
                       </div>
                     )}
-                    {!proseLoading && !proseError && proseContent && (
+                    {proseContent && (
                       <>
                         <h2 className="text-lg sm:text-xl font-bold text-saffron-950 dark:text-amber-200 tracking-tight pb-2 border-b border-cream-200 dark:border-slate-800">
                           {proseContent.chapter}
