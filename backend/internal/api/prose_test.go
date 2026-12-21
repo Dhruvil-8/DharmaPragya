@@ -27,3 +27,21 @@ func TestLoadProseFromReaderGroupsConsecutiveChapters(t *testing.T) {
 		t.Fatalf("unexpected section 1 chapter: %q", secs[1].Chapter)
 	}
 }
+
+func TestLoadProseSkipsFrontMatterTOC(t *testing.T) {
+	sample := strings.Join([]string{
+		`{"source":"Garuda Purana","chapter":"Garuda Purana","ref":"GP #1","author":"Wood","english":"TOC banner"}`,
+		`{"source":"Garuda Purana","chapter":"CHAPTER XIV deals with Heaven.","ref":"GP #2","author":"Wood","english":"TOC snippet"}`,
+		`{"source":"Garuda Purana","chapter":"CHAPTER I.","ref":"GP #3","author":"Wood","english":"Real chapter 1."}`,
+		`{"source":"Garuda Purana","chapter":"CHAPTER II.","ref":"GP #4","author":"Wood","english":"Real chapter 2."}`,
+	}, "\n")
+
+	st, err := loadProseFromReader(strings.NewReader(sample))
+	if err != nil {
+		t.Fatalf("loadProseFromReader: %v", err)
+	}
+	secs := st.bySource["Garuda Purana"]
+	if len(secs) != 2 || secs[0].Index != 0 || secs[0].Chapter != "CHAPTER I." {
+		t.Fatalf("expected TOC skipped and CHAPTER I. at index 0, got %+v", secs)
+	}
+}

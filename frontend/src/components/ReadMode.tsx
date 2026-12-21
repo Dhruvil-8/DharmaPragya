@@ -1764,7 +1764,7 @@ export default function ReadMode({
                         >
                           {proseTOC.map(item => (
                             <option key={item.index} value={item.index}>
-                              {item.chapter}
+                              {item.index + 1}. {item.chapter}
                             </option>
                           ))}
                         </select>

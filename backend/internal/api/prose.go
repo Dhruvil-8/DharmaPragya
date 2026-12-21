@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,31 @@ func loadProseFromReader(r io.Reader) (*proseStore, error) {
 			})
 			lastIdx[src] = len(sections) - 1
 			store.bySource[src] = sections
+		}
+	}
+	// Remove stray front-matter / Table-of-Contents lines captured before the real Chapter I / Section I / Canto I.
+	firstRealRe := regexp.MustCompile(`(?i)\b(section\s+i\b|chapter\s+i\b|chapter\s+1\b|canto\s+i\b|canto\s+1\b)`)
+	for src, secs := range store.bySource {
+		start := 0
+		for i := 0; i < len(secs) && i < 4; i++ {
+			ch := strings.TrimSpace(secs[i].Chapter)
+			if strings.HasSuffix(ch, "Section 0") || ch == src || ch == "Valmiki Ramayana (Griffith)" {
+				start = i + 1
+				continue
+			}
+			// If a later Roman chapter from the PDF TOC precedes Chapter I / Canto I, skip past it
+			if i > 0 && firstRealRe.MatchString(ch) {
+				start = i
+				break
+			}
+		}
+		if start > 0 && start < len(secs) {
+			trimmed := make([]proseSection, len(secs)-start)
+			for i, s := range secs[start:] {
+				s.Index = i
+				trimmed[i] = s
+			}
+			store.bySource[src] = trimmed
 		}
 	}
 	return store, scanner.Err()
