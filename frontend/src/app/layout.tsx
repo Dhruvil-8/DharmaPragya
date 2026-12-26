@@ -1,41 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { Cinzel, Lora, Plus_Jakarta_Sans, Tiro_Devanagari_Sanskrit } from "next/font/google";
 import "./globals.css";
 import Providers from "../components/Providers";
-
-const cinzel = Cinzel({
-  variable: "--font-cinzel",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-  display: "swap",
-  preload: true,
-});
-
-const lora = Lora({
-  variable: "--font-lora",
-  subsets: ["latin"],
-  style: ["normal", "italic"],
-  weight: ["400", "500", "600", "700"],
-  display: "swap",
-  preload: true,
-});
-
-const plusJakartaSans = Plus_Jakarta_Sans({
-  variable: "--font-plus-jakarta",
-  subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700", "800"],
-  display: "swap",
-  preload: true,
-});
-
-const tiroDevanagari = Tiro_Devanagari_Sanskrit({
-  variable: "--font-sanskrit",
-  subsets: ["devanagari", "latin"],
-  weight: ["400"],
-  style: ["normal", "italic"],
-  display: "swap",
-  preload: true,
-});
 
 export const viewport: Viewport = {
   themeColor: [
@@ -156,9 +121,15 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${cinzel.variable} ${lora.variable} ${plusJakartaSans.variable} ${tiroDevanagari.variable} h-full antialiased`}
+      className="h-full antialiased"
     >
       <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700;800&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600;1,700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Tiro+Devanagari+Sanskrit:ital@0;1&display=swap"
+          rel="stylesheet"
+        />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}

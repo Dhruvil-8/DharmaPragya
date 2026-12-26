@@ -3,10 +3,10 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: var(--font-plus-jakarta), sans-serif;
-  --font-serif: var(--font-lora), serif;
-  --font-cinzel: var(--font-cinzel), serif;
-  --font-sanskrit: var(--font-sanskrit), 'Tiro Devanagari Sanskrit', 'Martel', serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-serif: 'Lora', Georgia, serif;
+  --font-cinzel: 'Cinzel', Georgia, serif;
+  --font-sanskrit: 'Tiro Devanagari Sanskrit', 'Martel', serif;
   
   --color-saffron-50: #fffbeb;
   --color-saffron-100: #fef3c7;
