@@ -65,10 +65,70 @@ var (
 		"Darshana/Stotra",
 	}
 
+	// Compact Sanskrit/Dharma term expansion for short queries (e.g. "type of dana" -> gift/charity/almsgiving).
+	dharmaSynonyms = map[string]string{
+		"dana":     "charity gift almsgiving giving donation",
+		"daana":    "charity gift almsgiving giving donation",
+		"dāna":     "charity gift almsgiving giving donation",
+		"karma":    "action duty work results fruit",
+		"dharma":   "righteousness duty law moral order",
+		"bhakti":   "devotion love surrender worship",
+		"moksha":   "liberation freedom emancipation salvation",
+		"atman":    "self soul spirit eternal",
+		"atma":     "self soul spirit eternal",
+		"brahman":  "absolute supreme reality consciousness",
+		"krodha":   "anger wrath rage",
+		"kama":     "desire lust craving",
+		"ahimsa":   "non-violence harmlessness compassion",
+		"dhyana":   "meditation concentration contemplation",
+		"shanti":   "peace calm tranquility",
+		"guru":     "teacher preceptor master",
+		"yajna":    "sacrifice offering worship",
+		"tapas":    "austerity discipline penance",
+		"shraddha": "faith trust reverence",
+		"jnana":    "knowledge wisdom insight",
+		"vairagya": "detachment renunciation dispassion",
+		"kshama":   "forgiveness patience forbearance",
+		"satya":    "truth truthfulness reality",
+		"sattva":   "purity goodness harmony",
+		"rajas":    "passion activity restlessness",
+		"tamas":    "ignorance inertia darkness",
+		"guna":     "quality mode nature sattva rajas tamas",
+		"gunas":    "qualities modes nature sattva rajas tamas",
+		"prana":    "breath life force vital energy",
+		"maya":     "illusion appearance",
+		"sankhya":  "knowledge philosophy wisdom",
+		"shoka":    "grief sorrow lamentation",
+	}
+
 	globalRAG     *ragIndex
 	globalRAGOnce sync.Once
 	npyShapeRe    = regexp.MustCompile(`'shape'\s*:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,?\s*\)`)
+
+	// Bounded cache for query embeddings to avoid repeated CPU encodes on popular queries.
+	embedCacheMu sync.Mutex
+	embedCache   = make(map[string][]float32, 128)
 )
+
+// expandDharmaQuery appends English equivalents for common transliterated Sanskrit terms.
+func expandDharmaQuery(q string) string {
+	lower := strings.ToLower(q)
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return r == ' ' || r == ',' || r == '?' || r == '.' || r == '!' || r == ';' || r == ':'
+	})
+	var extras []string
+	seen := make(map[string]bool)
+	for _, tok := range tokens {
+		if syn, ok := dharmaSynonyms[tok]; ok && !seen[tok] {
+			seen[tok] = true
+			extras = append(extras, syn)
+		}
+	}
+	if len(extras) == 0 {
+		return q
+	}
+	return q + " (" + strings.Join(extras, ", ") + ")"
+}
 
 type ragIndex struct {
 	units []ragUnit
@@ -258,11 +318,14 @@ func (idx *ragIndex) search(qvec []float32, query, sourceFilter string, topK int
 	if topK <= 0 {
 		topK = 8
 	}
-	if minScore <= 0 {
-		minScore = 0.45
-	}
-
 	hasFilter := sourceFilter != "" && !strings.EqualFold(strings.TrimSpace(sourceFilter), "all")
+	if minScore <= 0 {
+		if hasFilter {
+			minScore = 0.25
+		} else {
+			minScore = 0.40
+		}
+	}
 	var top1 float32 = -1
 	overall := make([]ragHit, 0, topK+1)
 	bestByTrad := make(map[string]ragHit, len(ragTraditionOrder))
@@ -315,6 +378,14 @@ func (idx *ragIndex) search(qvec []float32, query, sourceFilter string, topK int
 // which accepts {"text":"..."} (or llama.cpp {"content":"..."}) and returns
 // {"embedding":[...]} (float32 slice).
 func embedQueryViaHTTP(ctx context.Context, text string) ([]float32, error) {
+	cacheKey := strings.ToLower(strings.TrimSpace(text))
+	embedCacheMu.Lock()
+	if cached, ok := embedCache[cacheKey]; ok {
+		embedCacheMu.Unlock()
+		return cached, nil
+	}
+	embedCacheMu.Unlock()
+
 	embedURL := strings.TrimSpace(os.Getenv("EMBED_URL"))
 	if embedURL == "" {
 		embedURL = "http://127.0.0.1:8788/embed"
@@ -331,7 +402,7 @@ func embedQueryViaHTTP(ctx context.Context, text string) ([]float32, error) {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -350,6 +421,16 @@ func embedQueryViaHTTP(ctx context.Context, text string) ([]float32, error) {
 	if len(parsed.Embedding) == 0 {
 		return nil, fmt.Errorf("empty embedding returned")
 	}
+
+	embedCacheMu.Lock()
+	if len(embedCache) >= 128 {
+		for k := range embedCache {
+			delete(embedCache, k)
+			break
+		}
+	}
+	embedCache[cacheKey] = parsed.Embedding
+	embedCacheMu.Unlock()
 	return parsed.Embedding, nil
 }
 
@@ -358,7 +439,7 @@ func formatRAGOnlyMarkdown(res ragResult) string {
 	var sb strings.Builder
 	sb.WriteString("> **AI service unavailable** — showing verified passages retrieved directly from scripture *(public-domain semantic RAG · English corpus + linked Sanskrit)*.\n\n")
 	if res.OutOfScope {
-		sb.WriteString(fmt.Sprintf("No strong match was found in the scripture corpus for this question (top similarity `%.2f` < `0.45`). Try rephrasing around a philosophical concept, life dilemma, or scripture topic.\n", res.Top1Score))
+		sb.WriteString(fmt.Sprintf("No strong match was found in the scripture corpus for this question (top similarity `%.2f`). Try rephrasing around a philosophical concept, life dilemma, or scripture topic.\n", res.Top1Score))
 		return sb.String()
 	}
 	hits := res.RishiView

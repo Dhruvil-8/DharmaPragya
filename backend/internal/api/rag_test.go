@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -93,5 +94,16 @@ func TestRAGLoadAndSearch(t *testing.T) {
 	filt := idx.search([]float32{1, 0}, "agni", "Rigveda", 2, 0.45)
 	if len(filt.Overall) != 1 || filt.Overall[0].Unit.Ref != "RV 1.1.1" {
 		t.Fatalf("expected filtered RV 1.1.1, got %+v", filt.Overall)
+	}
+}
+
+func TestExpandDharmaQuery(t *testing.T) {
+	got := expandDharmaQuery("type of dana")
+	if !strings.Contains(got, "charity") || !strings.Contains(got, "almsgiving") {
+		t.Fatalf("expected dana synonym expansion, got %q", got)
+	}
+	plain := "what is the weather tomorrow"
+	if expandDharmaQuery(plain) != plain {
+		t.Fatalf("expected non-dharma query unchanged")
 	}
 }

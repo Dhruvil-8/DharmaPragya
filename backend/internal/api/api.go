@@ -571,8 +571,8 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 		if ragIdx == nil {
 			return false
 		}
-		ragCtx, ragCancel := context.WithTimeout(r.Context(), 25*time.Second)
-		qvec, embErr := embedQueryViaHTTP(ragCtx, req.Question)
+		ragCtx, ragCancel := context.WithTimeout(r.Context(), 65*time.Second)
+		qvec, embErr := embedQueryViaHTTP(ragCtx, expandDharmaQuery(req.Question))
 		ragCancel()
 		if embErr != nil {
 			if os.Getenv("DEBUG") == "true" {
@@ -580,7 +580,7 @@ func (h *Handler) AskAI(w http.ResponseWriter, r *http.Request) {
 			}
 			return false
 		}
-		res := ragIdx.search(qvec, req.Question, req.SourceFilter, 8, 0.45)
+		res := ragIdx.search(qvec, req.Question, req.SourceFilter, 8, 0)
 		md := formatRAGOnlyMarkdown(res)
 		notice := "AI service unavailable — showing passages retrieved directly from scripture (public-domain RAG)."
 		if isStreaming {
